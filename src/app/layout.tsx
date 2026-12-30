@@ -1,20 +1,44 @@
-import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import {
+  IBM_Plex_Mono,
+  IBM_Plex_Sans,
+  Plus_Jakarta_Sans,
+} from "next/font/google";
 import "./globals.css";
+import { AuthProvider } from "@/context/AuthContext";
+import { MotionProvider } from "@/components/MotionProvider";
 
-const inter = Inter({
-  variable: "--font-inter",
+const plusJakartaSans = Plus_Jakarta_Sans({
+  variable: "--font-display",
   subsets: ["latin"],
+  weight: ["400", "500", "600", "700", "800"],
+  display: "swap",
+});
+
+const ibmPlexSans = IBM_Plex_Sans({
+  variable: "--font-body",
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  display: "swap",
+});
+
+const ibmPlexMono = IBM_Plex_Mono({
+  variable: "--font-mono",
+  subsets: ["latin"],
+  weight: ["400", "500"],
   display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "MMA Training Tracker · 2026",
+  title: "Round — MMA & Athletic Training",
   description:
-    "Apple Calendar–inspired MMA & athletic training tracker. Strength, cardio, grappling, and striking — metric only (kg, km, min/km).",
+    "Apple Fitness-inspired training rings, auto-save workouts, smart progression targets, and running analytics.",
 };
 
-import { AuthProvider } from "@/context/AuthContext";
+export const viewport: Viewport = {
+  themeColor: "#06080c",
+  viewportFit: "cover",
+};
 
 export default function RootLayout({
   children,
@@ -22,9 +46,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${inter.variable} h-full antialiased dark`} style={{ colorScheme: "dark" }}>
-      <body className="min-h-full bg-black font-sans text-zinc-100">
-        <AuthProvider>{children}</AuthProvider>
+    <html
+      lang="en"
+      className={`${plusJakartaSans.variable} ${ibmPlexSans.variable} ${ibmPlexMono.variable} h-full antialiased dark`}
+      style={{ colorScheme: "dark" }}
+    >
+      <body className="min-h-full bg-[var(--bg-canvas)] font-sans text-[var(--ink-primary)] selection:bg-[#a8f014]/25">
+        <AuthProvider>
+          <MotionProvider>{children}</MotionProvider>
+        </AuthProvider>
       </body>
     </html>
   );

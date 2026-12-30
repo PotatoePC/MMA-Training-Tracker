@@ -1,7 +1,19 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Plus, Trash2, Dumbbell, History, Copy, Timer, Repeat } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Plus,
+  Trash2,
+  Dumbbell,
+  History,
+  Copy,
+  Timer,
+  Repeat,
+  Check,
+  Loader2,
+  BookmarkPlus,
+  X,
+} from "lucide-react";
 import type {
   StrengthExercise,
   StrengthSessionData,
@@ -14,15 +26,35 @@ import {
   formatPrevSet,
   type PreviousSetData,
 } from "@/lib/history";
+import {
+  dedupeExerciseNames,
+  normalizeExerciseKey,
+  pickPreferredExerciseLabel,
+} from "@/lib/exercises";
+import { predictExerciseTarget } from "@/lib/predictor";
+import { PredictionPanel } from "./PredictionPanel";
 
 interface StrengthFormProps {
   customExercises: string[];
   isometricExercises?: string[];
   sessions?: TrainingSession[];
   dateKey?: string;
+  excludeSessionId?: string;
   initial?: StrengthSessionData;
+  saveState?: "idle" | "saving" | "saved";
+  onAutoSave?: (data: StrengthSessionData) => void;
+  onSaveAsTemplate?: (name: string, data: StrengthSessionData) => void;
   onSubmit: (data: StrengthSessionData) => void;
   onCancel: () => void;
+  onDiscard?: () => void;
+}
+
+function getTodayDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 function emptySet() {
@@ -34,8 +66,35 @@ function emptyExercise(name = "", mode: ExerciseMode = "reps"): StrengthExercise
     id: generateId(),
     name,
     mode,
-    rpe: 7,
     sets: [emptySet()],
+  };
+}
+
+function hasMeaningfulStrengthData(exercises: StrengthExercise[]): boolean {
+  return exercises.some(
+    (ex) =>
+      ex.name.trim().length > 0 ||
+      ex.sets.some(
+        (s) => s.weightKg > 0 || (s.reps ?? 0) > 0 || (s.timeSeconds ?? 0) > 0
+      )
+  );
+}
+
+function toDraftPayload(exercises: StrengthExercise[]): StrengthSessionData {
+  return {
+    exercises: exercises.map((ex) => {
+      const isIso = ex.mode === "isometric";
+      return {
+        id: ex.id,
+        name: ex.name,
+        mode: isIso ? "isometric" : "reps",
+        sets: ex.sets.map((s) => ({
+          id: s.id,
+          weightKg: s.weightKg,
+          ...(isIso ? { timeSeconds: s.timeSeconds ?? 0 } : { reps: s.reps ?? 0 }),
+        })),
+      };
+    }),
   };
 }
 
@@ -44,50 +103,59 @@ export function StrengthForm({
   isometricExercises = [],
   sessions = [],
   dateKey,
+  excludeSessionId,
   initial,
+  saveState = "idle",
+  onAutoSave,
+  onSaveAsTemplate,
   onSubmit,
   onCancel,
+  onDiscard,
 }: StrengthFormProps) {
-  // Map each unique exercise name to its previous session history
-  const exerciseHistories = useMemo(() => {
-    const map: Record<string, ReturnType<typeof getLastExercisePerformance>> = {};
-    if (initial?.exercises) {
-      for (const ex of initial.exercises) {
-        const key = ex.name.trim().toLowerCase();
-        if (key && !(key in map)) {
-          map[key] = getLastExercisePerformance(ex.name, sessions, dateKey);
-        }
-      }
-    }
-    for (const name of customExercises) {
-      const key = name.trim().toLowerCase();
-      if (key && !(key in map)) {
-        map[key] = getLastExercisePerformance(name, sessions, dateKey);
-      }
+  const targetDate = dateKey || getTodayDateKey();
+
+  const historySessions = useMemo(
+    () =>
+      excludeSessionId
+        ? sessions.filter((s) => s.id !== excludeSessionId)
+        : sessions,
+    [sessions, excludeSessionId]
+  );
+
+  const uniqueCustomExercises = useMemo(
+    () => dedupeExerciseNames(customExercises),
+    [customExercises]
+  );
+
+  const canonicalNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const name of uniqueCustomExercises) {
+      map.set(normalizeExerciseKey(name), name);
     }
     return map;
-  }, [initial, customExercises, sessions, dateKey]);
+  }, [uniqueCustomExercises]);
+
+  const resolveCanonicalName = (rawName: string): string => {
+    const trimmed = rawName.trim();
+    if (!trimmed) return "";
+    const existing = canonicalNameMap.get(normalizeExerciseKey(trimmed));
+    return existing ? pickPreferredExerciseLabel(existing, trimmed) : trimmed;
+  };
 
   // Helper to determine if an exercise is saved as isometric
   const isIsometricExercise = (name: string): boolean => {
-    const clean = name.trim().toLowerCase();
+    const clean = normalizeExerciseKey(name);
     if (!clean) return false;
 
-    // 1. Check passed isometricExercises list
-    if (isometricExercises.some((n) => n.trim().toLowerCase() === clean)) {
+    if (isometricExercises.some((n) => normalizeExerciseKey(n) === clean)) {
       return true;
     }
 
-    // 2. Check previous session history
-    const history = exerciseHistories[clean];
-    if (history?.mode === "isometric") return true;
-    if (history?.mode === "reps") return false;
-
-    // 3. Check any past session in sessions
-    for (const s of sessions) {
+    for (let i = historySessions.length - 1; i >= 0; i--) {
+      const s = historySessions[i];
       if (s.type === "strength" && s.strength?.exercises) {
         const match = s.strength.exercises.find(
-          (e) => e.name.trim().toLowerCase() === clean
+          (e) => normalizeExerciseKey(e.name) === clean
         );
         if (match?.mode === "isometric") return true;
         if (match?.mode === "reps") return false;
@@ -100,17 +168,101 @@ export function StrengthForm({
   const [exercises, setExercises] = useState<StrengthExercise[]>(() => {
     if (initial?.exercises?.length) {
       return initial.exercises.map((ex) => ({
-        ...ex,
+        id: ex.id,
+        name: ex.name,
         mode: ex.mode ?? (isIsometricExercise(ex.name) ? "isometric" : "reps"),
-        rpe: ex.rpe ?? initial.rpe ?? 7,
+        sets: ex.sets?.length
+          ? ex.sets.map((s) => ({
+              id: s.id,
+              weightKg: s.weightKg,
+              reps: s.reps ?? 0,
+              timeSeconds: s.timeSeconds ?? 0,
+            }))
+          : [emptySet()],
       }));
     }
     return [emptyExercise()];
   });
+
   const [newExerciseName, setNewExerciseName] = useState("");
   const [newExerciseMode, setNewExerciseMode] = useState<ExerciseMode>("reps");
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+
+  // Inline Save as Template state
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [templateName, setTemplateName] = useState("");
+  const [templateError, setTemplateError] = useState<string | null>(null);
+  const [templateSavedFlash, setTemplateSavedFlash] = useState(false);
+
+  // Instant auto-save (skip initial mount so blank forms never create empty records)
+  const didMountRef = useRef(false);
+  const onAutoSaveRef = useRef(onAutoSave);
+
+  useEffect(() => {
+    onAutoSaveRef.current = onAutoSave;
+  }, [onAutoSave]);
+
+  useEffect(() => {
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      return;
+    }
+    if (!onAutoSaveRef.current) return;
+    if (!hasMeaningfulStrengthData(exercises)) return;
+    onAutoSaveRef.current(toDraftPayload(exercises));
+  }, [exercises]);
+
+  // Previous session history keyed by normalized exercise name
+  const exerciseHistories = useMemo(() => {
+    const map: Record<string, ReturnType<typeof getLastExercisePerformance>> = {};
+    for (const ex of exercises) {
+      const key = normalizeExerciseKey(ex.name);
+      if (key && !(key in map)) {
+        map[key] = getLastExercisePerformance(
+          ex.name,
+          historySessions,
+          targetDate,
+          excludeSessionId
+        );
+      }
+    }
+    for (const name of uniqueCustomExercises) {
+      const key = normalizeExerciseKey(name);
+      if (key && !(key in map)) {
+        map[key] = getLastExercisePerformance(
+          name,
+          historySessions,
+          targetDate,
+          excludeSessionId
+        );
+      }
+    }
+    return map;
+  }, [exercises, uniqueCustomExercises, historySessions, targetDate, excludeSessionId]);
+
+  // Smart predictions keyed by normalized exercise name + mode
+  const exercisePredictions = useMemo(() => {
+    const map: Record<string, ReturnType<typeof predictExerciseTarget>> = {};
+    for (const ex of exercises) {
+      const cleanName = ex.name.trim();
+      if (!cleanName) continue;
+      const mode: ExerciseMode = ex.mode === "isometric" ? "isometric" : "reps";
+      const key = `${normalizeExerciseKey(cleanName)}::${mode}`;
+      if (!(key in map)) {
+        map[key] = predictExerciseTarget(
+          cleanName,
+          mode,
+          historySessions,
+          targetDate
+        );
+      }
+    }
+    return map;
+  }, [exercises, historySessions, targetDate]);
 
   const updateExercise = (id: string, patch: Partial<StrengthExercise>) => {
+    setValidationError(null);
     setExercises((prev) =>
       prev.map((ex) => (ex.id === id ? { ...ex, ...patch } : ex))
     );
@@ -118,13 +270,7 @@ export function StrengthForm({
 
   const toggleMode = (exId: string, mode: ExerciseMode) => {
     setExercises((prev) =>
-      prev.map((ex) => {
-        if (ex.id !== exId) return ex;
-        return {
-          ...ex,
-          mode,
-        };
-      })
+      prev.map((ex) => (ex.id === exId ? { ...ex, mode } : ex))
     );
   };
 
@@ -134,6 +280,7 @@ export function StrengthForm({
     field: "weightKg" | "reps" | "timeSeconds",
     value: number
   ) => {
+    setValidationError(null);
     setExercises((prev) =>
       prev.map((ex) => {
         if (ex.id !== exId) return ex;
@@ -152,6 +299,7 @@ export function StrengthForm({
     setId: string,
     values: { weightKg?: number; reps?: number; timeSeconds?: number }
   ) => {
+    setValidationError(null);
     setExercises((prev) =>
       prev.map((ex) => {
         if (ex.id !== exId) return ex;
@@ -160,6 +308,53 @@ export function StrengthForm({
           sets: ex.sets.map((s) =>
             s.id === setId ? { ...s, ...values } : s
           ),
+        };
+      })
+    );
+  };
+
+  const applyPrediction = (
+    exId: string,
+    values: { weightKg: number; reps?: number; timeSeconds?: number }
+  ) => {
+    setValidationError(null);
+    setExercises((prev) =>
+      prev.map((ex) => {
+        if (ex.id !== exId) return ex;
+        const isIso = ex.mode === "isometric";
+        const emptyIdx = ex.sets.findIndex((s) =>
+          isIso
+            ? s.weightKg <= 0 && (s.timeSeconds ?? 0) <= 0
+            : s.weightKg <= 0 && (s.reps ?? 0) <= 0
+        );
+
+        const nextPatch = {
+          weightKg: values.weightKg,
+          ...(isIso
+            ? { timeSeconds: values.timeSeconds ?? 0 }
+            : { reps: values.reps ?? 0 }),
+        };
+
+        if (emptyIdx !== -1) {
+          return {
+            ...ex,
+            sets: ex.sets.map((s, idx) =>
+              idx === emptyIdx ? { ...s, ...nextPatch } : s
+            ),
+          };
+        }
+
+        return {
+          ...ex,
+          sets: [
+            ...ex.sets,
+            {
+              id: generateId(),
+              weightKg: values.weightKg,
+              reps: isIso ? 0 : values.reps ?? 0,
+              timeSeconds: isIso ? values.timeSeconds ?? 0 : 0,
+            },
+          ],
         };
       })
     );
@@ -190,17 +385,13 @@ export function StrengthForm({
     });
   };
 
-  const copyAllLastSets = (
-    exId: string,
-    prevSets: PreviousSetData[],
-    prevRpe?: number
-  ) => {
+  const copyAllLastSets = (exId: string, prevSets: PreviousSetData[]) => {
+    setValidationError(null);
     setExercises((prev) =>
       prev.map((ex) => {
         if (ex.id !== exId) return ex;
         return {
           ...ex,
-          rpe: prevRpe ?? ex.rpe,
           sets: prevSets.map((ps) => ({
             id: generateId(),
             weightKg: ps.weightKg,
@@ -212,23 +403,25 @@ export function StrengthForm({
     );
   };
 
-  const handleNameChange = (exId: string, currentMode: ExerciseMode | undefined, newName: string) => {
+  const handleNameChange = (exId: string, newName: string) => {
     const isIso = isIsometricExercise(newName);
     updateExercise(exId, {
       name: newName,
-      // If the exercise name matches a known isometric exercise, auto-set mode to isometric
       ...(isIso ? { mode: "isometric" } : {}),
     });
   };
 
   const addNamedExercise = (nameToAdd?: string, preferredMode?: ExerciseMode) => {
-    const name = (nameToAdd ?? newExerciseName).trim();
-    if (!name) return;
+    const rawName = (nameToAdd ?? newExerciseName).trim();
+    if (!rawName) return;
 
-    const mode = preferredMode ?? (isIsometricExercise(name) ? "isometric" : newExerciseMode);
+    const name = resolveCanonicalName(rawName);
+    const mode =
+      preferredMode ??
+      (isIsometricExercise(name) ? "isometric" : newExerciseMode);
 
+    setValidationError(null);
     setExercises((prev) => {
-      // If the current list only has 1 blank untouched exercise, replace it
       if (
         prev.length === 1 &&
         !prev[0].name.trim() &&
@@ -244,42 +437,184 @@ export function StrengthForm({
     }
   };
 
+  const handleSaveTemplate = () => {
+    if (!onSaveAsTemplate) return;
+    const trimmed = templateName.trim();
+    if (!trimmed) {
+      setTemplateError("Enter a template name.");
+      return;
+    }
+
+    const namedExercises = exercises
+      .filter((ex) => ex.name.trim().length > 0)
+      .map((ex) => {
+        const isIso = ex.mode === "isometric";
+        return {
+          id: ex.id,
+          name: resolveCanonicalName(ex.name),
+          mode: isIso ? ("isometric" as const) : ("reps" as const),
+          sets: ex.sets.map((s) => ({
+            id: s.id,
+            weightKg: s.weightKg,
+            ...(isIso ? { timeSeconds: s.timeSeconds ?? 0 } : { reps: s.reps ?? 0 }),
+          })),
+        };
+      });
+
+    if (!namedExercises.length) {
+      setTemplateError("Add at least one named exercise first.");
+      return;
+    }
+
+    onSaveAsTemplate(trimmed, { exercises: namedExercises });
+    setTemplateName("");
+    setTemplateError(null);
+    setTemplateOpen(false);
+    setTemplateSavedFlash(true);
+    window.setTimeout(() => setTemplateSavedFlash(false), 1800);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = exercises
       .map((ex) => {
         const isIso = ex.mode === "isometric";
         return {
-          ...ex,
-          name: ex.name.trim(),
+          id: ex.id,
+          name: resolveCanonicalName(ex.name),
           mode: isIso ? ("isometric" as const) : ("reps" as const),
-          rpe: ex.rpe ?? 7,
-          sets: ex.sets.filter((s) =>
-            isIso
-              ? s.weightKg > 0 || (s.timeSeconds ?? 0) > 0
-              : s.weightKg > 0 || (s.reps ?? 0) > 0
-          ),
+          sets: ex.sets
+            .filter((s) =>
+              isIso
+                ? s.weightKg > 0 || (s.timeSeconds ?? 0) > 0
+                : s.weightKg > 0 || (s.reps ?? 0) > 0
+            )
+            .map((s) => ({
+              id: s.id,
+              weightKg: s.weightKg,
+              ...(isIso
+                ? { timeSeconds: s.timeSeconds ?? 0 }
+                : { reps: s.reps ?? 0 }),
+            })),
         };
       })
       .filter((ex) => ex.name && ex.sets.length > 0);
 
-    if (!cleaned.length) return;
+    if (!cleaned.length) {
+      setValidationError("Log at least one exercise with a weight, rep, or hold value.");
+      return;
+    }
     onSubmit({ exercises: cleaned });
   };
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
-      <div className="flex items-center gap-2 text-sky-400">
-        <Dumbbell className="h-5 w-5" />
-        <h3 className="text-lg font-semibold">Strength Session</h3>
+      {/* Header with Live Save Indicator & Save as Template */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sky-400">
+          <Dumbbell className="h-5 w-5" />
+          <h3 className="font-display text-lg font-semibold">Strength Session</h3>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {onAutoSave && saveState === "saving" && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--line-strong)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+              <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
+              Saving…
+            </span>
+          )}
+          {onAutoSave && saveState === "saved" && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              Saved <Check className="h-3 w-3" />
+            </span>
+          )}
+          {onSaveAsTemplate && (
+            <button
+              type="button"
+              onClick={() => {
+                setTemplateOpen((prev) => !prev);
+                setTemplateError(null);
+              }}
+              className={[
+                "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition active:scale-95",
+                templateSavedFlash
+                  ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                  : "border-[var(--line-strong)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:border-sky-500/40 hover:text-sky-300",
+              ].join(" ")}
+            >
+              {templateSavedFlash ? (
+                <>
+                  <Check className="h-3 w-3" />
+                  Template saved
+                </>
+              ) : (
+                <>
+                  <BookmarkPlus className="h-3 w-3" />
+                  Save template
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
+      {/* Inline Save as Template panel */}
+      {onSaveAsTemplate && templateOpen && (
+        <div className="space-y-2 rounded-xl border border-sky-500/25 bg-sky-500/[0.06] p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-sky-300">
+              Save workout as reusable template
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setTemplateOpen(false);
+                setTemplateError(null);
+              }}
+              className="rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
+              aria-label="Cancel saving template"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={templateName}
+              onChange={(e) => {
+                setTemplateName(e.target.value);
+                setTemplateError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleSaveTemplate();
+                }
+              }}
+              placeholder="e.g. Push Day A"
+              className="flex-1 rounded-lg border border-[var(--line-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-sky-500/50"
+            />
+            <button
+              type="button"
+              onClick={handleSaveTemplate}
+              className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition hover:bg-[var(--accent-hover)] active:scale-95"
+            >
+              Save
+            </button>
+          </div>
+          {templateError && (
+            <p className="text-[11px] text-rose-400">{templateError}</p>
+          )}
+        </div>
+      )}
+
       {/* Quick-add exercises */}
-      {customExercises.length > 0 && (
+      {uniqueCustomExercises.length > 0 && (
         <div>
-          <div className="mb-1.5 flex items-center justify-between text-xs font-medium uppercase tracking-wide text-zinc-500">
+          <div className="mb-1.5 flex items-center justify-between text-xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
             <span>Quick-add exercise</span>
-            <span className="flex items-center gap-3 text-[10px] normal-case font-normal text-zinc-500">
+            <span className="flex items-center gap-3 text-[10px] font-normal normal-case text-[var(--ink-muted)]">
               <span className="inline-flex items-center gap-1 text-sky-400">
                 <span className="h-1.5 w-1.5 rounded-full bg-sky-400" /> Reps
               </span>
@@ -290,7 +625,7 @@ export function StrengthForm({
           </div>
 
           <div className="flex flex-wrap gap-1.5">
-            {customExercises.map((name) => {
+            {uniqueCustomExercises.map((name) => {
               const isIso = isIsometricExercise(name);
               return (
                 <button
@@ -303,10 +638,14 @@ export function StrengthForm({
                       ? "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
                       : "border-sky-500/30 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20",
                   ].join(" ")}
-                  title={isIso ? "Isometric exercise (Auto-adds as time & weight)" : "Reps exercise"}
+                  title={
+                    isIso
+                      ? "Isometric exercise (Auto-adds as time & weight)"
+                      : "Reps exercise"
+                  }
                 >
                   {isIso ? (
-                    <Timer className="h-3 w-3 text-amber-400 shrink-0" />
+                    <Timer className="h-3 w-3 shrink-0 text-amber-400" />
                   ) : (
                     <span className="text-sky-400/80">+</span>
                   )}
@@ -325,41 +664,47 @@ export function StrengthForm({
             type="text"
             value={newExerciseName}
             onChange={(e) => setNewExerciseName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addNamedExercise();
+              }
+            }}
             placeholder="New exercise name…"
-            className="flex-1 rounded-xl border border-white/10 bg-[#2c2c2e] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-sky-500/50 focus:ring-2 focus:ring-sky-500/20"
+            className="flex-1 rounded-xl border border-[var(--line-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-sky-500/50 focus:ring-2 focus:ring-sky-500/20"
           />
           <button
             type="button"
             onClick={() => addNamedExercise()}
-            className="rounded-xl bg-sky-500 px-3 py-2 text-sm font-medium text-white transition hover:bg-sky-400 active:scale-95"
+            className="rounded-xl bg-[var(--accent)] px-3 py-2 text-sm font-medium text-[var(--accent-ink)] transition hover:bg-[var(--accent-hover)] active:scale-95"
             title="Add exercise"
           >
             <Plus className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-zinc-400">
-          <span className="text-[11px] text-zinc-500">Default mode for new:</span>
+        <div className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
+          <span className="text-[11px] text-[var(--ink-muted)]">Default mode for new:</span>
           <button
             type="button"
             onClick={() => setNewExerciseMode("reps")}
             className={[
               "rounded-lg px-2 py-0.5 text-xs font-medium transition",
               newExerciseMode === "reps"
-                ? "bg-sky-500/20 text-sky-300 border border-sky-500/30 font-semibold"
-                : "text-zinc-500 hover:text-zinc-300",
+                ? "border border-sky-500/30 bg-sky-500/20 font-semibold text-sky-300"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]",
             ].join(" ")}
           >
-            Weight & Reps
+            Weight &amp; Reps
           </button>
           <button
             type="button"
             onClick={() => setNewExerciseMode("isometric")}
             className={[
-              "rounded-lg px-2 py-0.5 text-xs font-medium transition flex items-center gap-1",
+              "flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium transition",
               newExerciseMode === "isometric"
-                ? "bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold"
-                : "text-zinc-500 hover:text-zinc-300",
+                ? "border border-amber-500/30 bg-amber-500/20 font-semibold text-amber-300"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]",
             ].join(" ")}
           >
             <Timer className="h-3 w-3" /> Isometric
@@ -371,7 +716,12 @@ export function StrengthForm({
       <div className="space-y-4">
         {exercises.map((ex, exIdx) => {
           const isIso = ex.mode === "isometric";
-          const history = exerciseHistories[ex.name.trim().toLowerCase()] ?? null;
+          const effectiveMode: ExerciseMode = isIso ? "isometric" : "reps";
+          const normKey = normalizeExerciseKey(ex.name);
+          const history = normKey ? exerciseHistories[normKey] ?? null : null;
+          const prediction = normKey
+            ? exercisePredictions[`${normKey}::${effectiveMode}`] ?? null
+            : null;
 
           return (
             <div
@@ -379,8 +729,8 @@ export function StrengthForm({
               className={[
                 "rounded-2xl border p-4 transition-all",
                 isIso
-                  ? "border-amber-500/30 bg-[#2c2c2e]/90 ring-1 ring-amber-500/10 shadow-sm shadow-amber-950/20"
-                  : "border-white/8 bg-[#2c2c2e]/80",
+                  ? "border-amber-500/30 bg-[var(--bg-elevated)]/90 shadow-sm shadow-amber-950/20 ring-1 ring-amber-500/10"
+                  : "border-[var(--line-subtle)] bg-[var(--bg-elevated)]/80",
               ].join(" ")}
             >
               {/* Exercise Name Input */}
@@ -388,15 +738,14 @@ export function StrengthForm({
                 <input
                   type="text"
                   value={ex.name}
-                  onChange={(e) => handleNameChange(ex.id, ex.mode, e.target.value)}
+                  onChange={(e) => handleNameChange(ex.id, e.target.value)}
                   placeholder={`Exercise ${exIdx + 1}`}
-                  className="flex-1 rounded-lg border border-white/10 bg-[#1c1c1e] px-3 py-1.5 text-sm font-medium text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-sky-500/50"
-                  required
+                  className="flex-1 rounded-lg border border-[var(--line-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm font-medium text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-sky-500/50"
                 />
                 <button
                   type="button"
                   onClick={() => removeExercise(ex.id)}
-                  className="rounded-lg p-1.5 text-zinc-500 hover:bg-red-500/10 hover:text-red-400"
+                  className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-red-500/10 hover:text-red-400"
                   title="Remove exercise"
                 >
                   <Trash2 className="h-4 w-4" />
@@ -405,19 +754,19 @@ export function StrengthForm({
 
               {/* Mode Toggle: Weight & Reps vs Isometric */}
               <div className="mb-3 flex items-center justify-between gap-2">
-                <div className="inline-flex rounded-xl border border-white/8 bg-[#1c1c1e] p-1 text-xs">
+                <div className="inline-flex rounded-xl border border-[var(--line-subtle)] bg-[var(--bg-surface)] p-1 text-xs">
                   <button
                     type="button"
                     onClick={() => toggleMode(ex.id, "reps")}
                     className={[
                       "flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition",
                       !isIso
-                        ? "bg-sky-500 text-white font-semibold shadow-sm"
-                        : "text-zinc-400 hover:text-zinc-200",
+                        ? "bg-sky-500 font-semibold text-[var(--accent-ink)] shadow-sm"
+                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                     ].join(" ")}
                   >
                     <Repeat className="h-3 w-3" />
-                    <span>Weight & Reps</span>
+                    <span>Weight &amp; Reps</span>
                   </button>
                   <button
                     type="button"
@@ -425,21 +774,34 @@ export function StrengthForm({
                     className={[
                       "flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition",
                       isIso
-                        ? "bg-amber-500 text-black font-semibold shadow-sm"
-                        : "text-zinc-400 hover:text-zinc-200",
+                        ? "bg-amber-500 font-semibold text-[#1a1204] shadow-sm"
+                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                     ].join(" ")}
                   >
                     <Timer className="h-3 w-3" />
-                    <span>Isometric (Time & Weight)</span>
+                    <span>Isometric</span>
                   </button>
                 </div>
 
                 {isIso && (
-                  <span className="hidden sm:inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
-                    <Timer className="h-2.5 w-2.5" /> Isometric Hold
+                  <span className="hidden items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300 ring-1 ring-amber-500/30 sm:inline-flex">
+                    <Timer className="h-2.5 w-2.5" /> Hold
                   </span>
                 )}
               </div>
+
+              {/* Prediction Panel */}
+              {prediction && (
+                <div className="mb-3">
+                  <PredictionPanel
+                    prediction={prediction}
+                    mode={effectiveMode}
+                    sessions={historySessions}
+                    targetDate={targetDate}
+                    onApply={(values) => applyPrediction(ex.id, values)}
+                  />
+                </div>
+              )}
 
               {/* Previous session banner */}
               {history ? (
@@ -448,7 +810,7 @@ export function StrengthForm({
                     "mb-3 flex items-center justify-between rounded-xl border px-3 py-2 text-xs",
                     isIso
                       ? "border-amber-500/25 bg-amber-500/10 text-amber-200"
-                      : "border-sky-500/20 bg-sky-500/10 text-zinc-300",
+                      : "border-sky-500/20 bg-sky-500/10 text-[var(--ink-secondary)]",
                   ].join(" ")}
                 >
                   <div className="flex items-center gap-2">
@@ -460,7 +822,7 @@ export function StrengthForm({
                     />
                     <span>
                       Last:{" "}
-                      <strong className="font-semibold text-white">
+                      <strong className="font-semibold text-[var(--ink-primary)]">
                         {history.formattedDate}
                       </strong>
                       {isIso && history.totalTimeSeconds ? (
@@ -468,21 +830,15 @@ export function StrengthForm({
                           · {formatDurationSeconds(history.totalTimeSeconds)} hold
                         </span>
                       ) : null}
-                      {history.rpe ? (
-                        <span className="ml-1.5 text-zinc-400">
-                          · RPE {history.rpe}/10
-                        </span>
-                      ) : null}
-                      <span className="ml-1.5 hidden text-zinc-500 sm:inline">
-                        ({history.sets.length} {history.sets.length === 1 ? "set" : "sets"})
+                      <span className="ml-1.5 hidden text-[var(--ink-muted)] sm:inline">
+                        ({history.sets.length}{" "}
+                        {history.sets.length === 1 ? "set" : "sets"})
                       </span>
                     </span>
                   </div>
                   <button
                     type="button"
-                    onClick={() =>
-                      copyAllLastSets(ex.id, history.sets, history.rpe)
-                    }
+                    onClick={() => copyAllLastSets(ex.id, history.sets)}
                     className={[
                       "flex items-center gap-1 font-semibold transition active:scale-95",
                       isIso
@@ -496,13 +852,13 @@ export function StrengthForm({
                   </button>
                 </div>
               ) : ex.name.trim() ? (
-                <div className="mb-3 flex items-center gap-1.5 px-1 text-[11px] text-zinc-500">
+                <div className="mb-3 flex items-center gap-1.5 px-1 text-[11px] text-[var(--ink-muted)]">
                   <span>First time logging this exercise</span>
                 </div>
               ) : null}
 
               {/* Sets Table Header */}
-              <div className="mb-2 grid grid-cols-[20px_1fr_1fr_1fr_28px] items-center gap-2 text-[10px] font-medium uppercase tracking-wide text-zinc-500">
+              <div className="mb-2 grid grid-cols-[20px_1fr_1fr_1fr_28px] items-center gap-2 text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
                 <span className="text-center">Set</span>
                 <span className="text-center">Previous</span>
                 <span>Weight (kg)</span>
@@ -520,7 +876,7 @@ export function StrengthForm({
                     className="mb-2 grid grid-cols-[20px_1fr_1fr_1fr_28px] items-center gap-2"
                   >
                     {/* Set Number */}
-                    <span className="text-center text-xs font-semibold text-zinc-500">
+                    <span className="text-center text-xs font-semibold tabular-nums text-[var(--ink-muted)]">
                       {setIdx + 1}
                     </span>
 
@@ -537,18 +893,18 @@ export function StrengthForm({
                         }
                         title="Click to copy into inputs"
                         className={[
-                          "group flex h-[34px] w-full items-center justify-center gap-0.5 rounded-lg border px-1 text-[11px] font-medium transition sm:text-xs",
+                          "group flex h-[34px] w-full items-center justify-center gap-0.5 rounded-lg border px-1 text-[11px] font-medium tabular-nums transition sm:text-xs",
                           isIso
                             ? "border-amber-500/20 bg-amber-500/10 text-amber-200 hover:border-amber-500/50 hover:bg-amber-500/20 hover:text-amber-100"
-                            : "border-white/10 bg-white/5 text-zinc-300 hover:border-sky-500/50 hover:bg-sky-500/15 hover:text-sky-300",
+                            : "border-[var(--line-strong)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-sky-500/50 hover:bg-sky-500/15 hover:text-sky-300",
                         ].join(" ")}
                       >
                         <span className="truncate">
-                          {formatPrevSet(prevSet, ex.mode ?? "reps")}
+                          {formatPrevSet(prevSet, effectiveMode)}
                         </span>
                       </button>
                     ) : (
-                      <div className="flex h-[34px] items-center justify-center text-xs text-zinc-600">
+                      <div className="flex h-[34px] items-center justify-center text-xs text-[var(--ink-muted)]">
                         —
                       </div>
                     )}
@@ -567,7 +923,7 @@ export function StrengthForm({
                           parseFloat(e.target.value) || 0
                         )
                       }
-                      className="h-[34px] w-full rounded-lg border border-white/10 bg-[#1c1c1e] px-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-sky-500/50"
+                      className="h-[34px] w-full rounded-lg border border-[var(--line-strong)] bg-[var(--bg-surface)] px-2 text-sm tabular-nums text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-sky-500/50"
                       placeholder={prevSet ? String(prevSet.weightKg) : "0"}
                       title="Weight (kg) — enter 0 for bodyweight"
                     />
@@ -588,14 +944,16 @@ export function StrengthForm({
                               parseInt(e.target.value, 10) || 0
                             )
                           }
-                          className="h-[34px] w-full rounded-lg border border-amber-500/30 bg-[#1c1c1e] px-2 text-sm text-amber-200 placeholder:text-zinc-600 outline-none focus:border-amber-500/60"
+                          className="h-[34px] w-full rounded-lg border border-amber-500/30 bg-[var(--bg-surface)] px-2 text-sm tabular-nums text-amber-200 placeholder:text-[var(--ink-muted)] outline-none focus:border-amber-500/60"
                           placeholder={
-                            prevSet?.timeSeconds ? String(prevSet.timeSeconds) : "sec"
+                            prevSet?.timeSeconds
+                              ? String(prevSet.timeSeconds)
+                              : "sec"
                           }
                           title="Hold time in seconds"
                         />
                         {(set.timeSeconds ?? 0) >= 60 && (
-                          <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] font-medium text-amber-400/80">
+                          <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] font-medium tabular-nums text-amber-400/80">
                             {formatDurationSeconds(set.timeSeconds!)}
                           </span>
                         )}
@@ -614,7 +972,7 @@ export function StrengthForm({
                             parseInt(e.target.value, 10) || 0
                           )
                         }
-                        className="h-[34px] w-full rounded-lg border border-white/10 bg-[#1c1c1e] px-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-sky-500/50"
+                        className="h-[34px] w-full rounded-lg border border-[var(--line-strong)] bg-[var(--bg-surface)] px-2 text-sm tabular-nums text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-sky-500/50"
                         placeholder={prevSet ? String(prevSet.reps) : "0"}
                         title="Reps"
                       />
@@ -624,7 +982,7 @@ export function StrengthForm({
                     <button
                       type="button"
                       onClick={() => removeSet(ex.id, set.id)}
-                      className="flex h-[34px] w-[28px] items-center justify-center rounded-lg text-zinc-600 transition hover:bg-red-500/10 hover:text-red-400"
+                      className="flex h-[34px] w-[28px] items-center justify-center rounded-lg text-[var(--ink-muted)] transition hover:bg-red-500/10 hover:text-red-400"
                       title="Delete set"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -645,44 +1003,6 @@ export function StrengthForm({
               >
                 <Plus className="h-3.5 w-3.5" /> Add set
               </button>
-
-              {/* Exercise RPE slider */}
-              <div className="mt-3 border-t border-white/6 pt-3">
-                <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-xs font-medium text-zinc-400">
-                    Exercise RPE
-                  </label>
-                  <span
-                    className={[
-                      "rounded-md px-2 py-0.5 text-xs font-semibold",
-                      isIso
-                        ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/30"
-                        : "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30",
-                    ].join(" ")}
-                  >
-                    {ex.rpe ?? 7}/10
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={1}
-                  max={10}
-                  step={0.5}
-                  value={ex.rpe ?? 7}
-                  onChange={(e) =>
-                    updateExercise(ex.id, { rpe: parseFloat(e.target.value) })
-                  }
-                  className={[
-                    "h-1.5 w-full cursor-pointer appearance-none rounded-full bg-zinc-700",
-                    isIso ? "accent-amber-500" : "accent-sky-500",
-                  ].join(" ")}
-                />
-                <div className="mt-1 flex justify-between text-[10px] text-zinc-600">
-                  <span>Light (1)</span>
-                  <span>Moderate (5–7)</span>
-                  <span>Max effort (10)</span>
-                </div>
-              </div>
             </div>
           );
         })}
@@ -690,27 +1010,86 @@ export function StrengthForm({
 
       <button
         type="button"
-        onClick={() => setExercises((prev) => [...prev, emptyExercise("", newExerciseMode)])}
+        onClick={() =>
+          setExercises((prev) => [...prev, emptyExercise("", newExerciseMode)])
+        }
         className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-sky-500/30 bg-sky-500/5 py-2.5 text-sm font-medium text-sky-400 hover:bg-sky-500/10"
       >
         <Plus className="h-4 w-4" /> Add exercise
       </button>
 
-      <div className="flex gap-3 pt-2">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="flex-1 rounded-xl border border-white/10 py-2.5 text-sm font-medium text-zinc-400 hover:bg-zinc-800"
-        >
-          Cancel
-        </button>
-        <button
-          type="submit"
-          className="flex-1 rounded-xl bg-sky-500 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-sky-400"
-        >
-          Save Session
-        </button>
-      </div>
+      {validationError && (
+        <p className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+          {validationError}
+        </p>
+      )}
+
+      {/* Footer */}
+      {onAutoSave ? (
+        <div className="flex items-center gap-3 pt-2">
+          {onDiscard ? (
+            confirmDiscard ? (
+              <div className="flex flex-1 items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2">
+                <span className="text-xs font-medium text-rose-200">Discard?</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDiscard(false)}
+                    className="rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    Keep
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onDiscard}
+                    className="rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-[#eef1f6] hover:bg-rose-500"
+                  >
+                    Yes
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDiscard(true)}
+                className="flex-1 rounded-xl border border-[var(--line-strong)] py-2.5 text-sm font-medium text-[var(--ink-secondary)] transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-300"
+              >
+                Discard
+              </button>
+            )
+          ) : (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="flex-1 rounded-xl border border-[var(--line-strong)] py-2.5 text-sm font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
+            >
+              Cancel
+            </button>
+          )}
+          <button
+            type="submit"
+            className="flex-1 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-semibold text-[var(--accent-ink)] shadow-sm hover:bg-[var(--accent-hover)]"
+          >
+            Done
+          </button>
+        </div>
+      ) : (
+        <div className="flex gap-3 pt-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="flex-1 rounded-xl border border-[var(--line-strong)] py-2.5 text-sm font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="flex-1 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-semibold text-[var(--accent-ink)] shadow-sm hover:bg-[var(--accent-hover)]"
+          >
+            Save Session
+          </button>
+        </div>
+      )}
     </form>
   );
 }

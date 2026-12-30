@@ -1,27 +1,58 @@
 @import "tailwindcss";
 
 :root {
-  --background: #000000;
-  --foreground: #f5f5f7;
-  --surface: #1c1c1e;
-  --surface-elevated: #2c2c2e;
-  --surface-hover: #3a3a3c;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.12);
-  --muted: #98989d;
-  --muted-dim: #636366;
-  --apple-blue: #0a84ff;
-  --steel-blue: #5b9bd5;
-  --emerald: #30d158;
-  --deep-purple: #bf5af2;
-  --crimson: #ff453a;
+  /* Tinted obsidian surfaces */
+  --bg-canvas: #06080c;
+  --bg-surface: #11141a;
+  --bg-card: #11141a;
+  --bg-elevated: #181d26;
+  --bg-hover: #212835;
+  --bg-glass: rgba(18, 22, 29, 0.62);
+
+  /* Crisp cool-tinted inks */
+  --ink-primary: #f0f3f8;
+  --ink-secondary: #a2acbd;
+  --ink-muted: #8e98ac;
+  --ink-on-neon: #081004;
+
+  /* Hairline dividers */
+  --line-subtle: rgba(215, 226, 245, 0.08);
+  --line-strong: rgba(215, 226, 245, 0.16);
+
+  /* Brand neon lime & activity rings */
+  --lime-active: #a8f014;
+  --lime-hover: #b8f830;
+  --ring-move: #fa114f;
+  --ring-exercise: #a8f014;
+  --ring-stand: #1eeaef;
+
+  /* Primary interactive accent mapped to lime */
+  --accent: #a8f014;
+  --accent-hover: #b8f830;
+  --accent-ink: #081004;
+
+  /* Semantic training categories */
+  --cat-strength: #a8f014;
+  --cat-cardio: #1ab8ff;
+  --cat-grappling: #e06d9f;
+  --cat-striking: #fa4d56;
+  --cat-isometric: #ffd426;
+
+  /* Deep tinted workout row washes */
+  --wash-lime: rgba(155, 232, 20, 0.13);
+  --wash-cyan: rgba(26, 184, 255, 0.13);
+  --wash-gold: rgba(255, 212, 38, 0.13);
+  --wash-rose: rgba(224, 109, 159, 0.14);
+  --wash-coral: rgba(250, 17, 79, 0.13);
+  --wash-aqua: rgba(42, 232, 223, 0.13);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-inter), -apple-system, BlinkMacSystemFont, "SF Pro Text",
-    "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+  --color-background: var(--bg-canvas);
+  --color-foreground: var(--ink-primary);
+  --font-sans: var(--font-body), sans-serif;
+  --font-display: var(--font-display), sans-serif;
+  --font-mono: var(--font-mono), monospace;
 }
 
 * {
@@ -36,10 +67,109 @@ html {
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
   margin: 0;
   min-height: 100vh;
+}
+
+@layer components {
+  .liquid-glass {
+    background: var(--bg-glass);
+    -webkit-backdrop-filter: blur(22px) saturate(190%);
+    backdrop-filter: blur(22px) saturate(190%);
+    border: 1px solid rgba(220, 232, 250, 0.14);
+    box-shadow:
+      0 18px 40px rgba(3, 5, 10, 0.55),
+      inset 0 1px 0.5px rgba(240, 246, 255, 0.28),
+      inset 0 -1px 1px rgba(6, 9, 14, 0.35);
+  }
+
+  .liquid-glass-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    background: var(--bg-glass);
+    color: var(--ink-primary);
+    -webkit-backdrop-filter: blur(20px) saturate(185%);
+    backdrop-filter: blur(20px) saturate(185%);
+    border: 1px solid rgba(220, 232, 250, 0.14);
+    box-shadow:
+      0 8px 20px rgba(3, 5, 10, 0.42),
+      inset 0 1px 0.5px rgba(240, 246, 255, 0.26);
+    transition:
+      transform 180ms cubic-bezier(0.25, 1, 0.5, 1),
+      background-color 180ms ease,
+      border-color 180ms ease;
+  }
+
+  .liquid-glass-btn:hover {
+    background: rgba(30, 36, 48, 0.72);
+    border-color: rgba(225, 236, 252, 0.24);
+    transform: translateY(-1px);
+  }
+
+  .liquid-glass-btn:active {
+    transform: scale(0.94);
+  }
+
+  .squircle-card {
+    border-radius: 26px;
+    background: var(--bg-card);
+    border: 1px solid var(--line-subtle);
+  }
+
+  .round-shiny-text {
+    background-image: linear-gradient(
+      110deg,
+      #c4cee0 36%,
+      #f0f3f8 50%,
+      #c4cee0 64%
+    );
+    background-size: 220% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: var(--ink-secondary);
+    -webkit-text-fill-color: transparent;
+    animation: round-shine var(--round-shine-duration, 4.5s) linear infinite;
+  }
+
+  .round-splash-pulse {
+    animation: round-pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+}
+
+@layer utilities {
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@keyframes round-shine {
+  0% {
+    background-position: 160% 50%;
+  }
+  100% {
+    background-position: -60% 50%;
+  }
+}
+
+@keyframes round-pulse {
+  0%,
+  100% {
+    opacity: 0.68;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
 }
 
 /* Smooth range inputs */
@@ -48,7 +178,7 @@ input[type="range"] {
   appearance: none;
   height: 6px;
   border-radius: 9999px;
-  background: #3a3a3c;
+  background: var(--bg-hover);
   outline: none;
 }
 
@@ -58,19 +188,19 @@ input[type="range"]::-webkit-slider-thumb {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #0a84ff;
+  background: var(--accent);
   cursor: pointer;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 1px 4px rgba(6, 8, 12, 0.6);
 }
 
 input[type="range"]::-moz-range-thumb {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #0a84ff;
+  background: var(--accent);
   cursor: pointer;
   border: none;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 1px 4px rgba(6, 8, 12, 0.6);
 }
 
 /* Scrollbar polish */
@@ -84,12 +214,12 @@ input[type="range"]::-moz-range-thumb {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #3a3a3c;
+  background: var(--bg-hover);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #48484a;
+  background: rgba(215, 226, 245, 0.24);
 }
 
 input[type="number"]::-webkit-inner-spin-button,
@@ -98,7 +228,8 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 ::selection {
-  background: rgba(10, 132, 255, 0.35);
+  background: rgba(168, 240, 20, 0.25);
+  color: var(--ink-primary);
 }
 
 /* Form controls inherit dark surfaces */
@@ -106,4 +237,28 @@ input,
 textarea,
 select {
   color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .round-shiny-text {
+    animation: none;
+    background-image: none;
+    color: var(--ink-primary);
+    -webkit-text-fill-color: currentColor;
+  }
+
+  .round-splash-pulse {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+
+  .liquid-glass-btn {
+    transition: none;
+  }
+
+  .liquid-glass-btn:hover,
+  .liquid-glass-btn:active {
+    transform: none;
+  }
 }

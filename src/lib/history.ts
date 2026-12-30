@@ -1,6 +1,11 @@
-import type { TrainingSession, ExerciseMode } from "./types";
+import type {
+  TrainingSession,
+  ExerciseMode,
+  StrengthExercise,
+} from "./types";
 import { bestEpley1RM, totalVolume } from "./formulas";
 import { formatShortDate } from "./calendar";
+import { isSameExercise, normalizeExerciseKey } from "./exercises";
 
 export interface PreviousSetData {
   setNumber: number;
@@ -14,7 +19,6 @@ export interface PreviousExerciseHistory {
   date: string;
   formattedDate: string;
   mode?: ExerciseMode;
-  rpe?: number;
   sets: PreviousSetData[];
   best1RM: number;
   totalVolume: number;
@@ -41,6 +45,60 @@ export function formatPrevSet(
   return `${set.weightKg}kg × ${reps}`;
 }
 
+function hasValidSetData(ex: StrengthExercise): boolean {
+  if (!ex.sets || ex.sets.length === 0) return false;
+  const isIsometric = ex.mode === "isometric";
+  return ex.sets.some((st) =>
+    isIsometric
+      ? st.weightKg > 0 || (st.timeSeconds ?? 0) > 0
+      : st.weightKg > 0 || (st.reps ?? 0) > 0
+  );
+}
+
+function buildHistoryEntry(
+  session: TrainingSession,
+  matchingEx: StrengthExercise
+): PreviousExerciseHistory | null {
+  if (!matchingEx.sets || !matchingEx.sets.length) return null;
+
+  const isIsometric = matchingEx.mode === "isometric";
+  const validSets = matchingEx.sets.filter((s) =>
+    isIsometric
+      ? s.weightKg > 0 || (s.timeSeconds ?? 0) > 0
+      : s.weightKg > 0 || (s.reps ?? 0) > 0
+  );
+  if (!validSets.length) return null;
+
+  const sets: PreviousSetData[] = validSets.map((s, idx) => ({
+    setNumber: idx + 1,
+    weightKg: s.weightKg,
+    reps: s.reps,
+    timeSeconds: s.timeSeconds,
+  }));
+
+  let formattedDate = session.date;
+  try {
+    formattedDate = formatShortDate(session.date);
+  } catch {
+    // fallback to raw date
+  }
+
+  const totalTimeSeconds = isIsometric
+    ? validSets.reduce((sum, s) => sum + (s.timeSeconds ?? 0), 0)
+    : undefined;
+
+  return {
+    sessionId: session.id,
+    date: session.date,
+    formattedDate,
+    mode: matchingEx.mode ?? "reps",
+    sets,
+    best1RM: isIsometric ? 0 : bestEpley1RM(validSets),
+    totalVolume: totalVolume(validSets),
+    totalTimeSeconds,
+  };
+}
+
 /**
  * Finds the most recent previous performance of an exercise across past sessions.
  */
@@ -50,24 +108,14 @@ export function getLastExercisePerformance(
   currentDate?: string,
   excludeSessionId?: string
 ): PreviousExerciseHistory | null {
-  const target = exerciseName.trim().toLowerCase();
-  if (!target || !sessions.length) return null;
+  if (!normalizeExerciseKey(exerciseName) || !sessions.length) return null;
 
   // Filter only strength sessions that contain this exercise with valid sets
   const eligible = sessions.filter((s) => {
     if (s.type !== "strength" || !s.strength?.exercises) return false;
     if (excludeSessionId && s.id === excludeSessionId) return false;
     return s.strength.exercises.some(
-      (ex) =>
-        ex.name.trim().toLowerCase() === target &&
-        ex.sets &&
-        ex.sets.length > 0 &&
-        ex.sets.some(
-          (st) =>
-            st.weightKg > 0 ||
-            (st.reps ?? 0) > 0 ||
-            (st.timeSeconds ?? 0) > 0
-        )
+      (ex) => isSameExercise(ex.name, exerciseName) && hasValidSetData(ex)
     );
   });
 
@@ -91,46 +139,47 @@ export function getLastExercisePerformance(
   if (!lastSession || !lastSession.strength) return null;
 
   const matchingEx = lastSession.strength.exercises.find(
-    (ex) => ex.name.trim().toLowerCase() === target
+    (ex) => isSameExercise(ex.name, exerciseName) && hasValidSetData(ex)
   );
-  if (!matchingEx || !matchingEx.sets || !matchingEx.sets.length) return null;
+  if (!matchingEx) return null;
 
-  const isIsometric = matchingEx.mode === "isometric";
+  return buildHistoryEntry(lastSession, matchingEx);
+}
 
-  const validSets = matchingEx.sets.filter((s) =>
-    isIsometric
-      ? s.weightKg > 0 || (s.timeSeconds ?? 0) > 0
-      : s.weightKg > 0 || (s.reps ?? 0) > 0
-  );
-  if (!validSets.length) return null;
+/**
+ * Returns ALL matching strength session performances for an exercise,
+ * sorted ascending by date (then createdAt).
+ */
+export function getExerciseHistorySeries(
+  exerciseName: string,
+  sessions: TrainingSession[] = [],
+  beforeDate?: string
+): PreviousExerciseHistory[] {
+  if (!normalizeExerciseKey(exerciseName) || !sessions.length) return [];
 
-  const sets: PreviousSetData[] = validSets.map((s, idx) => ({
-    setNumber: idx + 1,
-    weightKg: s.weightKg,
-    reps: s.reps,
-    timeSeconds: s.timeSeconds,
-  }));
+  const eligible = sessions.filter((s) => {
+    if (s.type !== "strength" || !s.strength?.exercises) return false;
+    if (beforeDate && s.date >= beforeDate) return false;
+    return s.strength.exercises.some(
+      (ex) => isSameExercise(ex.name, exerciseName) && hasValidSetData(ex)
+    );
+  });
 
-  let formattedDate = lastSession.date;
-  try {
-    formattedDate = formatShortDate(lastSession.date);
-  } catch {
-    // fallback to raw date
+  const sorted = [...eligible].sort((a, b) => {
+    const dComp = a.date.localeCompare(b.date);
+    if (dComp !== 0) return dComp;
+    return (a.createdAt || "").localeCompare(b.createdAt || "");
+  });
+
+  const series: PreviousExerciseHistory[] = [];
+  for (const session of sorted) {
+    const matchingEx = session.strength?.exercises.find(
+      (ex) => isSameExercise(ex.name, exerciseName) && hasValidSetData(ex)
+    );
+    if (!matchingEx) continue;
+    const entry = buildHistoryEntry(session, matchingEx);
+    if (entry) series.push(entry);
   }
 
-  const totalTimeSeconds = isIsometric
-    ? validSets.reduce((sum, s) => sum + (s.timeSeconds ?? 0), 0)
-    : undefined;
-
-  return {
-    sessionId: lastSession.id,
-    date: lastSession.date,
-    formattedDate,
-    mode: matchingEx.mode ?? "reps",
-    rpe: matchingEx.rpe ?? lastSession.strength.rpe,
-    sets,
-    best1RM: isIsometric ? 0 : bestEpley1RM(validSets),
-    totalVolume: totalVolume(validSets),
-    totalTimeSeconds,
-  };
+  return series;
 }

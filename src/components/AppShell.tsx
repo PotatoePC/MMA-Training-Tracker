@@ -1,27 +1,151 @@
 "use client";
 
-import { useCallback, useState } from "react";
-import {
-  CalendarDays,
-  ChartLine,
-  RotateCcw,
-  Cloud,
-  CloudCheck,
-  User as UserIcon,
-  Loader2,
-} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { AnimatePresence, m } from "motion/react";
+import { toast } from "sonner";
+import { Cloud, Loader2, User as UserIcon } from "lucide-react";
 import { useSessions } from "@/hooks/useSessions";
 import { useAuth } from "@/context/AuthContext";
-import { addMonths, subMonths } from "@/lib/calendar";
-import type { TrainingSession } from "@/lib/types";
+import { addMonths, subMonths, toDateKey } from "@/lib/calendar";
+import { instantiateTemplate } from "@/lib/templates";
+import type {
+  SessionType,
+  StrengthSessionData,
+  TrainingSession,
+  UserProfile,
+  WorkoutTemplate,
+} from "@/lib/types";
 import { SESSION_COLORS } from "@/lib/types";
+import { SplashScreen } from "./SplashScreen";
+import { OnboardingFlow } from "./OnboardingFlow";
+import { SettingsSheet } from "./SettingsSheet";
+import { LiquidTabBar, type RoundTab } from "./LiquidTabBar";
+import { SummaryView } from "./SummaryView";
+import { WorkoutHubView } from "./WorkoutHubView";
 import { CalendarMonth } from "./CalendarMonth";
-import { DayDrawer } from "./DayDrawer";
 import { Analytics } from "./Analytics";
-import { StatsBar } from "./StatsBar";
+import { DayDrawer } from "./DayDrawer";
 import { AuthModal } from "./AuthModal";
 
-type MainView = "calendar" | "analytics";
+interface DrawerLaunchState {
+  view: SessionType;
+  strengthData?: StrengthSessionData;
+}
+
+function ProfileAvatarButton({
+  displayName,
+  onClick,
+}: {
+  displayName: string;
+  onClick: () => void;
+}) {
+  const initial = displayName.trim().charAt(0).toUpperCase();
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label="Open profile and settings"
+      className="liquid-glass-btn h-10 w-10 shrink-0 font-display text-sm font-bold text-[var(--ink-primary)]"
+    >
+      {initial ? initial : <UserIcon className="h-[18px] w-[18px]" />}
+    </button>
+  );
+}
+
+function SyncPill({ syncStatus }: { syncStatus: "synced" | "syncing" | "guest" }) {
+  if (syncStatus === "syncing") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--lime-active)] ring-1 ring-[var(--lime-active)]/20">
+        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+        Syncing
+      </span>
+    );
+  }
+  if (syncStatus === "synced") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] font-medium text-[#1ab8ff] ring-1 ring-[#1ab8ff]/20">
+        <Cloud className="h-2.5 w-2.5" />
+        Synced
+      </span>
+    );
+  }
+  return null;
+}
+
+function BootLoader() {
+  return (
+    <div
+      className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)]"
+      role="status"
+      aria-label="Loading Round"
+    >
+      <div className="round-splash-pulse">
+        <svg
+          width="64"
+          height="64"
+          viewBox="0 0 64 64"
+          fill="none"
+          aria-hidden="true"
+        >
+          <g transform="rotate(-90 32 32)">
+            <circle
+              cx="32"
+              cy="32"
+              r="26"
+              stroke="rgba(250, 17, 79, 0.18)"
+              strokeWidth="6"
+            />
+            <circle
+              cx="32"
+              cy="32"
+              r="26"
+              stroke="#fa114f"
+              strokeWidth="6"
+              strokeLinecap="round"
+              strokeDasharray="163.36"
+              strokeDashoffset="52"
+            />
+            <circle
+              cx="32"
+              cy="32"
+              r="18"
+              stroke="rgba(168, 240, 20, 0.18)"
+              strokeWidth="6"
+            />
+            <circle
+              cx="32"
+              cy="32"
+              r="18"
+              stroke="#a8f014"
+              strokeWidth="6"
+              strokeLinecap="round"
+              strokeDasharray="113.1"
+              strokeDashoffset="44"
+            />
+            <circle
+              cx="32"
+              cy="32"
+              r="10"
+              stroke="rgba(30, 234, 239, 0.18)"
+              strokeWidth="6"
+            />
+            <circle
+              cx="32"
+              cy="32"
+              r="10"
+              stroke="#1eeaef"
+              strokeWidth="6"
+              strokeLinecap="round"
+              strokeDasharray="62.83"
+              strokeDashoffset="28"
+            />
+          </g>
+        </svg>
+      </div>
+    </div>
+  );
+}
 
 export function AppShell() {
   const {
@@ -29,19 +153,65 @@ export function AppShell() {
     customExercises,
     customCardioTypes,
     isometricExercises,
+    templates,
+    profile,
     ready,
     syncStatus,
-    addSession,
+    upsertSession,
     deleteSession,
+    saveTemplate,
+    deleteTemplate,
+    markTemplateUsed,
+    updateProfile,
+    importSessions,
     reset,
   } = useSessions();
 
   const { user } = useAuth();
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [activeTab, setActiveTab] = useState<RoundTab>("summary");
 
-  const [viewDate, setViewDate] = useState(() => new Date(2026, 6, 1));
+  const [viewDate, setViewDate] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [mainView, setMainView] = useState<MainView>("calendar");
+  const [drawerLaunchState, setDrawerLaunchState] =
+    useState<DrawerLaunchState | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    const status = url.searchParams.get("strava");
+    if (
+      status !== "connected" &&
+      status !== "error" &&
+      status !== "not_configured"
+    ) {
+      return;
+    }
+
+    url.searchParams.delete("strava");
+    const cleanedUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState({}, "", cleanedUrl);
+
+    if (status === "connected") {
+      toast.success(
+        "Strava connected. Open any day and choose Cardio to import activities."
+      );
+    } else if (status === "error") {
+      toast.error(
+        "Strava connection failed or was canceled. Try connecting again."
+      );
+    } else {
+      toast.info(
+        "Strava is not configured yet. Add STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET to enable imports."
+      );
+    }
+  }, []);
 
   const year = viewDate.getFullYear();
   const month = viewDate.getMonth();
@@ -56,173 +226,253 @@ export function AppShell() {
 
   const onToday = useCallback(() => {
     const now = new Date();
-    if (now.getFullYear() === 2026) {
-      setViewDate(new Date(2026, now.getMonth(), 1));
-      const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-      setSelectedDate(key);
-    } else {
-      setViewDate(new Date(2026, 6, 1));
-    }
+    setViewDate(new Date(now.getFullYear(), now.getMonth(), 1));
+    setDrawerLaunchState(null);
+    setSelectedDate(toDateKey(now));
   }, []);
 
+  const handleSelectDate = useCallback((dateKey: string) => {
+    setDrawerLaunchState(null);
+    setSelectedDate(dateKey);
+  }, []);
+
+  const handleCloseDrawer = useCallback(() => {
+    setSelectedDate(null);
+    setDrawerLaunchState(null);
+  }, []);
+
+  const handleLaunchSession = useCallback((type: SessionType) => {
+    const now = new Date();
+    setViewDate(new Date(now.getFullYear(), now.getMonth(), 1));
+    setDrawerLaunchState({ view: type });
+    setSelectedDate(toDateKey(now));
+  }, []);
+
+  const handleLaunchTemplate = useCallback(
+    (template: WorkoutTemplate) => {
+      void markTemplateUsed(template.id);
+      const instantiated = instantiateTemplate(template, customExercises);
+      const now = new Date();
+      setViewDate(new Date(now.getFullYear(), now.getMonth(), 1));
+      setDrawerLaunchState({
+        view: "strength",
+        strengthData: instantiated,
+      });
+      setSelectedDate(toDateKey(now));
+    },
+    [customExercises, markTemplateUsed]
+  );
+
+  const handleImportStrava = useCallback(
+    async (imported: TrainingSession[]): Promise<void> => {
+      await importSessions(imported);
+    },
+    [importSessions]
+  );
+
+  const handleCompleteOnboarding = useCallback(
+    (nextProfile: UserProfile) => {
+      void updateProfile({ ...nextProfile, onboardingCompleted: true });
+      setShowOnboarding(false);
+    },
+    [updateProfile]
+  );
+
+  const handleSaveProfile = useCallback(
+    (nextProfile: UserProfile) => {
+      void updateProfile(nextProfile);
+    },
+    [updateProfile]
+  );
+
+  const handleResetData = useCallback(() => {
+    void reset();
+    toast.success("Training log cleared.");
+  }, [reset]);
+
   if (!ready) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-black">
-        <div className="flex flex-col items-center gap-3">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-zinc-700 border-t-[#0A84FF]" />
-          <p className="text-sm text-zinc-500">Loading training log…</p>
-        </div>
-      </div>
-    );
+    return <BootLoader />;
   }
 
+  const needsOnboarding = !profile.onboardingCompleted || showOnboarding;
+
   return (
-    <div className="min-h-screen bg-black">
-      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#1c1c1e]/80 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0A84FF] text-white shadow-sm shadow-blue-500/20">
-              <CalendarDays className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-base font-semibold tracking-tight text-zinc-100 sm:text-lg">
-                MMA Training Tracker
-              </h1>
-              <div className="flex items-center gap-2">
-                <p className="text-[11px] text-zinc-500">
-                  2026 · Metric only (kg · km · min/km)
-                </p>
-                <span className="text-zinc-700">·</span>
-                {syncStatus === "syncing" ? (
-                  <span className="flex items-center gap-1 text-[10px] text-sky-400">
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    Syncing…
-                  </span>
-                ) : syncStatus === "synced" ? (
-                  <span className="flex items-center gap-1 text-[10px] text-emerald-400">
-                    <Cloud className="h-3 w-3" />
-                    Cloud Synced
-                  </span>
-                ) : (
-                  <span className="flex items-center gap-1 text-[10px] text-zinc-500">
-                    Local mode
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
+    <div className="relative min-h-screen overflow-x-clip bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      {/* Subtle ambient top radial glow matching Round's dark obsidian feel */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-0 z-0 h-[420px]"
+        style={{
+          background:
+            "radial-gradient(60% 55% at 50% -10%, rgba(168, 240, 20, 0.08) 0%, rgba(30, 234, 239, 0.04) 38%, rgba(250, 17, 79, 0.025) 62%, rgba(6, 8, 12, 0) 100%)",
+        }}
+      />
 
-          <div className="flex items-center gap-1 sm:gap-2">
-            <button
-              type="button"
-              onClick={() => setMainView("calendar")}
-              className={[
-                "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition",
-                mainView === "calendar"
-                  ? "bg-zinc-100 text-zinc-900"
-                  : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200",
-              ].join(" ")}
-            >
-              <CalendarDays className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Calendar</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMainView("analytics")}
-              className={[
-                "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition",
-                mainView === "analytics"
-                  ? "bg-zinc-100 text-zinc-900"
-                  : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200",
-              ].join(" ")}
-            >
-              <ChartLine className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Analytics</span>
-            </button>
-
-            {/* Auth / Sync Button */}
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className={[
-                "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition",
-                user
-                  ? "border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                  : "border border-[#0A84FF]/30 bg-[#0A84FF]/10 text-[#0A84FF] hover:bg-[#0A84FF]/20",
-              ].join(" ")}
-            >
-              <UserIcon className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">
-                {user ? user.email?.split("@")[0] : "Sync / Log in"}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (
-                  confirm(
-                    "Clear all sessions and reset to default? This cannot be undone."
-                  )
-                ) {
-                  reset();
-                }
-              }}
-              title="Clear all data"
-              className="ml-1 rounded-full p-2 text-zinc-600 transition hover:bg-zinc-800 hover:text-zinc-400"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
-        <StatsBar sessions={sessions} year={year} month={month} />
-
-        {mainView === "calendar" ? (
-          <CalendarMonth
-            year={year}
-            month={month}
-            sessions={sessions}
-            selectedDate={selectedDate}
-            onSelectDate={setSelectedDate}
-            onPrevMonth={onPrevMonth}
-            onNextMonth={onNextMonth}
-            onToday={onToday}
-          />
-        ) : (
-          <Analytics sessions={sessions} />
-        )}
-
-        {mainView === "calendar" && (
-          <RecentJournals sessions={sessions} />
-        )}
-      </main>
-
-      {selectedDate && (
-        <DayDrawer
-          dateKey={selectedDate}
-          sessions={sessions}
-          customExercises={customExercises}
-          customCardioTypes={customCardioTypes}
-          isometricExercises={isometricExercises}
-          onClose={() => setSelectedDate(null)}
-          onAdd={addSession}
-          onDelete={deleteSession}
+      {!showSplash && needsOnboarding ? (
+        <OnboardingFlow
+          initialProfile={profile}
+          onComplete={handleCompleteOnboarding}
+          onOpenAuth={() => setAuthModalOpen(true)}
+          userEmail={user?.email ?? null}
         />
+      ) : (
+        <>
+          <main className="relative z-10 mx-auto w-full max-w-[520px] px-4 pb-[calc(96px+env(safe-area-inset-bottom))] pt-5 lg:max-w-5xl lg:px-8 lg:pt-8">
+            <AnimatePresence mode="wait">
+              <m.div
+                key={activeTab}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              >
+                {activeTab === "summary" && (
+                  <SummaryView
+                    profile={profile}
+                    sessions={sessions}
+                    templates={templates}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                    onOpenTab={setActiveTab}
+                    onSelectDate={handleSelectDate}
+                    onLaunchSession={handleLaunchSession}
+                    onLaunchTemplate={handleLaunchTemplate}
+                  />
+                )}
+
+                {activeTab === "workout" && (
+                  <WorkoutHubView
+                    displayName={profile.displayName}
+                    templates={templates}
+                    customExercises={customExercises}
+                    isometricExercises={isometricExercises}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                    onQuickStart={handleLaunchSession}
+                    onLaunchTemplate={handleLaunchTemplate}
+                    onSaveTemplate={saveTemplate}
+                    onDeleteTemplate={deleteTemplate}
+                  />
+                )}
+
+                {activeTab === "calendar" && (
+                  <div className="space-y-4">
+                    <header className="flex items-end justify-between px-0.5">
+                      <div>
+                        <div className="mb-1 flex items-center gap-2">
+                          <span className="font-mono text-[11px] uppercase tracking-[0.1em] text-[var(--ink-muted)]">
+                            Training Log
+                          </span>
+                          <SyncPill syncStatus={syncStatus} />
+                        </div>
+                        <h1 className="font-display text-[32px] font-extrabold leading-[1.08] tracking-[-0.03em] text-[var(--ink-primary)]">
+                          Calendar
+                        </h1>
+                      </div>
+                      <ProfileAvatarButton
+                        displayName={profile.displayName}
+                        onClick={() => setSettingsOpen(true)}
+                      />
+                    </header>
+
+                    <CalendarMonth
+                      year={year}
+                      month={month}
+                      sessions={sessions}
+                      selectedDate={selectedDate}
+                      onSelectDate={handleSelectDate}
+                      onPrevMonth={onPrevMonth}
+                      onNextMonth={onNextMonth}
+                      onToday={onToday}
+                    />
+
+                    <RecentJournals
+                      sessions={sessions}
+                      onSelectDate={handleSelectDate}
+                    />
+                  </div>
+                )}
+
+                {activeTab === "trends" && (
+                  <div className="space-y-4">
+                    <header className="flex items-end justify-between px-0.5">
+                      <div>
+                        <div className="mb-1 flex items-center gap-2">
+                          <span className="font-mono text-[11px] uppercase tracking-[0.1em] text-[var(--ink-muted)]">
+                            Progress
+                          </span>
+                          <SyncPill syncStatus={syncStatus} />
+                        </div>
+                        <h1 className="font-display text-[32px] font-extrabold leading-[1.08] tracking-[-0.03em] text-[var(--ink-primary)]">
+                          Trends
+                        </h1>
+                      </div>
+                      <ProfileAvatarButton
+                        displayName={profile.displayName}
+                        onClick={() => setSettingsOpen(true)}
+                      />
+                    </header>
+
+                    <Analytics sessions={sessions} />
+                  </div>
+                )}
+              </m.div>
+            </AnimatePresence>
+          </main>
+
+          <LiquidTabBar activeTab={activeTab} onChange={setActiveTab} />
+
+          <SettingsSheet
+            isOpen={settingsOpen}
+            profile={profile}
+            userEmail={user?.email ?? null}
+            syncStatus={syncStatus}
+            onClose={() => setSettingsOpen(false)}
+            onSaveProfile={handleSaveProfile}
+            onOpenAuth={() => setAuthModalOpen(true)}
+            onReplayOnboarding={() => {
+              setSettingsOpen(false);
+              setShowOnboarding(true);
+            }}
+            onResetData={handleResetData}
+          />
+
+          {selectedDate && (
+            <DayDrawer
+              dateKey={selectedDate}
+              sessions={sessions}
+              customExercises={customExercises}
+              customCardioTypes={customCardioTypes}
+              isometricExercises={isometricExercises}
+              templates={templates}
+              initialView={drawerLaunchState?.view}
+              initialStrengthData={drawerLaunchState?.strengthData ?? null}
+              onClose={handleCloseDrawer}
+              onUpsert={upsertSession}
+              onDelete={deleteSession}
+              onSaveTemplate={saveTemplate}
+              onMarkTemplateUsed={markTemplateUsed}
+              onImportStrava={handleImportStrava}
+            />
+          )}
+        </>
       )}
 
-      {/* Auth Modal */}
       <AuthModal
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
       />
+
+      {showSplash && <SplashScreen onDone={() => setShowSplash(false)} />}
     </div>
   );
 }
 
-function RecentJournals({ sessions }: { sessions: TrainingSession[] }) {
+function RecentJournals({
+  sessions,
+  onSelectDate,
+}: {
+  sessions: TrainingSession[];
+  onSelectDate: (dateKey: string) => void;
+}) {
   const combat = sessions
     .filter((s) => s.type === "grappling" || s.type === "striking")
     .slice()
@@ -232,38 +482,42 @@ function RecentJournals({ sessions }: { sessions: TrainingSession[] }) {
   if (!combat.length) return null;
 
   return (
-    <div className="rounded-2xl bg-[#1c1c1e] p-5 shadow-sm ring-1 ring-white/8">
-      <h3 className="mb-3 text-sm font-semibold text-zinc-200">
+    <section className="squircle-card p-5">
+      <h3 className="font-display mb-3 text-[16px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
         Recent Combat Journals
       </h3>
-      <div className="space-y-3">
+      <div className="space-y-2.5">
         {combat.map((s) => {
           const colors = SESSION_COLORS[s.type];
           return (
-            <div
+            <button
               key={s.id}
-              className="rounded-xl border border-white/6 bg-[#2c2c2e]/50 p-3"
+              type="button"
+              onClick={() => onSelectDate(s.date)}
+              className="w-full rounded-[20px] bg-[var(--bg-elevated)]/80 p-3.5 text-left transition hover:bg-[var(--bg-hover)]/75 active:scale-[0.99]"
               style={{ borderLeftWidth: 3, borderLeftColor: colors.hex }}
             >
-              <div className="mb-1 flex items-center justify-between">
+              <div className="mb-1 flex items-center justify-between gap-2">
                 <span
-                  className="text-xs font-semibold"
+                  className="text-xs font-semibold tracking-[0.01em]"
                   style={{ color: colors.hex }}
                 >
                   {colors.label}
                 </span>
-                <span className="text-[11px] text-zinc-500">{s.date}</span>
+                <span className="font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+                  {s.date}
+                </span>
               </div>
-              <p className="line-clamp-2 text-sm text-zinc-400">
+              <p className="line-clamp-2 text-sm leading-relaxed text-[var(--ink-secondary)]">
                 {s.combat?.learned || "No notes"}
               </p>
-              <p className="mt-1 text-[11px] text-zinc-500">
+              <p className="mt-1.5 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
                 Felt {s.combat?.feltRating}/10
               </p>
-            </div>
+            </button>
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }

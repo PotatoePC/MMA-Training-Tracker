@@ -24,27 +24,40 @@ export function StatsBar({ sessions, year, month }: StatsBarProps) {
   }
 
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-      {(Object.keys(counts) as SessionType[]).map((type) => {
+    <div className="grid grid-cols-2 border-y border-[var(--line-subtle)] sm:grid-cols-4">
+      {(Object.keys(counts) as SessionType[]).map((type, idx) => {
         const c = SESSION_COLORS[type];
+        const dividerClass =
+          idx === 0
+            ? ""
+            : idx === 2
+              ? "border-t border-[var(--line-subtle)] sm:border-t-0 sm:border-l"
+              : idx === 3
+                ? "border-t border-l border-[var(--line-subtle)] sm:border-t-0"
+                : "border-l border-[var(--line-subtle)]";
+
         return (
           <div
             key={type}
-            className="rounded-2xl bg-[#1c1c1e] p-4 shadow-sm ring-1 ring-white/8"
+            className={`px-4 py-3.5 sm:px-5 sm:py-4 ${dividerClass}`}
           >
-            <div className="mb-2 flex items-center gap-2">
+            <div className="mb-1.5 flex items-center gap-2">
               <span
-                className="h-2.5 w-2.5 rounded-full"
+                className="h-2 w-2 rounded-full"
                 style={{ backgroundColor: c.hex }}
               />
-              <span className="text-xs font-medium text-zinc-500">
+              <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
                 {c.label}
               </span>
             </div>
-            <p className="text-2xl font-semibold tabular-nums tracking-tight text-zinc-100">
-              {counts[type]}
-            </p>
-            <p className="text-[11px] text-zinc-600">this month</p>
+            <div className="flex items-baseline gap-2">
+              <p className="font-display text-3xl font-semibold tabular-nums tracking-tight text-[var(--ink-primary)]">
+                {counts[type]}
+              </p>
+              <span className="text-[11px] text-[var(--ink-muted)]">
+                this month
+              </span>
+            </div>
           </div>
         );
       })}

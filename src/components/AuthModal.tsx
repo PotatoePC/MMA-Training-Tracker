@@ -68,32 +68,35 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-black/75 backdrop-blur-sm transition-opacity"
+        className="fixed inset-0 bg-[#05070b]/75 backdrop-blur-sm transition-opacity"
         onClick={onClose}
       />
 
       {/* Modal Card */}
-      <div className="relative z-10 w-full max-w-md rounded-3xl border border-white/10 bg-[#1c1c1e] p-6 shadow-2xl ring-1 ring-white/5">
+      <div className="relative z-10 w-full max-w-md rounded-3xl bg-[var(--bg-surface)] p-6 shadow-2xl ring-1 ring-[var(--line-strong)]">
         <button
           type="button"
           onClick={onClose}
-          className="absolute right-4 top-4 rounded-full p-2 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
+          className="absolute right-4 top-4 rounded-full p-2 text-[var(--ink-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
         >
           <X className="h-5 w-5" />
         </button>
 
         {user ? (
           <div className="text-center">
-            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
+            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
               <CheckCircle2 className="h-7 w-7" />
             </div>
-            <h3 className="text-lg font-semibold text-zinc-100">
+            <h3 className="font-display text-lg font-semibold text-[var(--ink-primary)]">
               Cloud Sync Active
             </h3>
-            <p className="mt-1 text-xs text-zinc-400">
-              Signed in as <span className="text-zinc-200 font-medium">{user.email}</span>
+            <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+              Signed in as{" "}
+              <span className="font-medium text-[var(--ink-primary)]">
+                {user.email}
+              </span>
             </p>
-            <p className="mt-2 text-xs text-zinc-500">
+            <p className="mt-2 text-xs text-[var(--ink-muted)]">
               Your workouts and metrics sync automatically across your phone and laptop in real-time.
             </p>
 
@@ -101,7 +104,7 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
               <button
                 type="button"
                 onClick={onClose}
-                className="flex-1 rounded-xl bg-zinc-800 py-2.5 text-sm font-medium text-zinc-200 hover:bg-zinc-700 transition"
+                className="flex-1 rounded-xl bg-[var(--bg-elevated)] py-2.5 text-sm font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-hover)]"
               >
                 Close
               </button>
@@ -111,7 +114,7 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
                   await signOutUser();
                   onClose();
                 }}
-                className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-sm font-medium text-red-400 hover:bg-red-500/20 transition"
+                className="rounded-xl bg-red-500/15 px-4 py-2.5 text-sm font-medium text-red-300 transition hover:bg-red-500/25"
               >
                 Sign Out
               </button>
@@ -120,28 +123,32 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
         ) : (
           <div>
             <div className="mb-5 text-center">
-              <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0A84FF]/15 text-[#0A84FF] ring-1 ring-[#0A84FF]/30">
+              <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent)]/15 text-[var(--accent)]">
                 <Sparkles className="h-6 w-6" />
               </div>
-              <h3 className="text-lg font-semibold tracking-tight text-zinc-100">
+              <h3 className="font-display text-lg font-semibold tracking-tight text-[var(--ink-primary)]">
                 {mode === "login" ? "Sign In to Sync Workouts" : "Create Sync Account"}
               </h3>
-              <p className="mt-1 text-xs text-zinc-400">
-                Access your training logs from your phone and computer seamlessly.
+              <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+                Access your training logs from your phone and computer.
               </p>
             </div>
 
             {!isConfigured && (
-              <div className="mb-4 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              <div className="mb-4 rounded-2xl bg-amber-500/10 p-3.5 text-xs text-amber-200">
                 <p className="font-semibold">Firebase keys not set yet</p>
                 <p className="mt-0.5 text-amber-300/80">
-                  Add your Firebase keys to <code className="rounded bg-black/40 px-1 py-0.5">.env.local</code> to enable real-time cloud sync. Local guest mode remains active.
+                  Add your Firebase keys to{" "}
+                  <code className="rounded bg-[var(--bg-canvas)]/70 px-1 py-0.5 font-mono">
+                    .env.local
+                  </code>{" "}
+                  to enable real-time cloud sync. Local guest mode remains active.
                 </p>
               </div>
             )}
 
             {error && (
-              <div className="mb-4 flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+              <div className="mb-4 flex items-center gap-2 rounded-xl bg-red-500/10 p-3 text-xs text-red-300">
                 <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
                 <span>{error}</span>
               </div>
@@ -153,7 +160,7 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
                   type="button"
                   onClick={handleGoogleSignIn}
                   disabled={submitting}
-                  className="flex w-full items-center justify-center gap-3 rounded-xl border border-white/10 bg-[#2c2c2e] py-3 text-sm font-semibold text-zinc-100 shadow-sm transition hover:bg-[#3a3a3c] disabled:opacity-50"
+                  className="flex w-full items-center justify-center gap-3 rounded-xl border border-[var(--line-strong)] bg-[var(--bg-elevated)] py-3 text-sm font-semibold text-[var(--ink-primary)] shadow-sm transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
                 >
                   <svg className="h-4 w-4" viewBox="0 0 24 24">
                     <path
@@ -177,28 +184,28 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
                 </button>
 
                 <div className="my-4 flex items-center gap-3">
-                  <div className="h-px flex-1 bg-white/10" />
-                  <span className="text-[11px] uppercase tracking-wider text-zinc-500">
+                  <div className="h-px flex-1 bg-[var(--line-subtle)]" />
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
                     Or with email
                   </span>
-                  <div className="h-px flex-1 bg-white/10" />
+                  <div className="h-px flex-1 bg-[var(--line-subtle)]" />
                 </div>
 
                 <form onSubmit={handleEmailSubmit} className="space-y-3">
                   <div className="relative">
-                    <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+                    <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]" />
                     <input
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="Email address"
                       required
-                      className="w-full rounded-xl border border-white/10 bg-[#2c2c2e] py-2.5 pl-9 pr-3 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-[#0A84FF]/50 focus:ring-2 focus:ring-[#0A84FF]/20"
+                      className="w-full rounded-xl border border-[var(--line-strong)] bg-[var(--bg-elevated)] py-2.5 pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent)]/60 focus:ring-2 focus:ring-[var(--accent)]/20"
                     />
                   </div>
 
                   <div className="relative">
-                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]" />
                     <input
                       type="password"
                       value={password}
@@ -206,14 +213,14 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
                       placeholder="Password"
                       required
                       minLength={6}
-                      className="w-full rounded-xl border border-white/10 bg-[#2c2c2e] py-2.5 pl-9 pr-3 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-[#0A84FF]/50 focus:ring-2 focus:ring-[#0A84FF]/20"
+                      className="w-full rounded-xl border border-[var(--line-strong)] bg-[var(--bg-elevated)] py-2.5 pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent)]/60 focus:ring-2 focus:ring-[var(--accent)]/20"
                     />
                   </div>
 
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="w-full rounded-xl bg-[#0A84FF] py-2.5 text-sm font-semibold text-white shadow-sm shadow-blue-500/20 transition hover:bg-blue-500 disabled:opacity-50"
+                    className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-semibold text-[var(--accent-ink)] shadow-sm transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
                   >
                     {submitting
                       ? "Please wait…"
@@ -230,7 +237,7 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
                       setMode(mode === "login" ? "signup" : "login");
                       setError(null);
                     }}
-                    className="text-xs text-zinc-400 hover:text-zinc-200 transition"
+                    className="text-xs text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
                   >
                     {mode === "login"
                       ? "Don't have an account? Sign up"
@@ -240,11 +247,11 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
               </>
             )}
 
-            <div className="mt-5 border-t border-white/8 pt-3 text-center">
+            <div className="mt-5 border-t border-[var(--line-subtle)] pt-3 text-center">
               <button
                 type="button"
                 onClick={onClose}
-                className="text-xs text-zinc-500 hover:text-zinc-400 transition"
+                className="text-xs text-[var(--ink-muted)] transition hover:text-[var(--ink-secondary)]"
               >
                 Continue in guest mode (stored only on this browser)
               </button>

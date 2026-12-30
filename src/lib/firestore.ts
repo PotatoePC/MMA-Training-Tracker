@@ -10,19 +10,52 @@ import {
   type Unsubscribe,
 } from "firebase/firestore";
 import { db } from "./firebase";
-import type { AppData, TrainingSession } from "./types";
+import type {
+  AppData,
+  TrainingSession,
+  UserProfile,
+  WorkoutTemplate,
+} from "./types";
 import { createSeedData } from "./seed";
 import { DEFAULT_CARDIO_TYPES, DEFAULT_EXERCISES } from "./types";
+import { dedupeExerciseNames, syncExercisePreferences } from "./exercises";
+import { DEFAULT_USER_PROFILE, normalizeUserProfile } from "./rings";
 
 interface PreferencesDoc {
   customExercises?: string[];
   customCardioTypes?: string[];
   isometricExercises?: string[];
+  profile?: UserProfile;
   version?: number;
 }
 
 /**
- * Subscribes to real-time updates for a user's sessions and preferences.
+ * Recursively removes `undefined` fields from plain objects and arrays so
+ * Firestore writes never throw on unsupported `undefined` values.
+ */
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    Object.getPrototypeOf(value) === Object.prototype
+  ) {
+    const cleaned: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === undefined) continue;
+      cleaned[k] = stripUndefined(v);
+    }
+    return cleaned as T;
+  }
+  return value;
+}
+
+/**
+ * Subscribes to real-time updates for a user's sessions, templates, and preferences.
  */
 export function subscribeToUserData(
   userId: string,
@@ -35,19 +68,26 @@ export function subscribeToUserData(
   }
 
   const sessionsRef = collection(db, "users", userId, "sessions");
+  const templatesRef = collection(db, "users", userId, "templates");
   const prefsRef = doc(db, "users", userId, "meta", "preferences");
 
   let currentSessions: TrainingSession[] = [];
+  let currentTemplates: WorkoutTemplate[] = [];
   let customExercises: string[] = [...DEFAULT_EXERCISES];
   let customCardioTypes: string[] = [...DEFAULT_CARDIO_TYPES];
   let isometricExercises: string[] = [];
+  let currentProfile: UserProfile = normalizeUserProfile(DEFAULT_USER_PROFILE);
 
   const updateCombined = () => {
     onData({
       sessions: [...currentSessions].sort((a, b) => a.date.localeCompare(b.date)),
+      templates: [...currentTemplates].sort((a, b) =>
+        (b.updatedAt || "").localeCompare(a.updatedAt || "")
+      ),
       customExercises,
       customCardioTypes,
       isometricExercises,
+      profile: currentProfile,
       version: 1,
     });
   };
@@ -82,15 +122,32 @@ export function subscribeToUserData(
     }
   );
 
-  // 2. Subscribe to preferences document
+  // 2. Subscribe to templates subcollection
+  const unsubTemplates = onSnapshot(
+    templatesRef,
+    (snapshot) => {
+      currentTemplates = snapshot.docs.map((docSnap) => {
+        const d = docSnap.data() as WorkoutTemplate;
+        return { ...d, id: docSnap.id };
+      });
+      updateCombined();
+    },
+    (err) => {
+      console.error("Firestore templates subscription error:", err);
+      onError?.(err);
+    }
+  );
+
+  // 3. Subscribe to preferences document
   const unsubPrefs = onSnapshot(
     prefsRef,
     (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data() as PreferencesDoc;
-        if (data.customExercises) customExercises = data.customExercises;
+        if (data.customExercises) customExercises = dedupeExerciseNames(data.customExercises);
         if (data.customCardioTypes) customCardioTypes = data.customCardioTypes;
-        if (data.isometricExercises) isometricExercises = data.isometricExercises;
+        if (data.isometricExercises) isometricExercises = dedupeExerciseNames(data.isometricExercises);
+        if (data.profile) currentProfile = normalizeUserProfile(data.profile);
       }
       updateCombined();
     },
@@ -102,12 +159,14 @@ export function subscribeToUserData(
 
   return () => {
     unsubSessions();
+    unsubTemplates();
     unsubPrefs();
   };
 }
 
 /**
- * Saves or updates a session in Cloud Firestore.
+ * Idempotently saves or replaces a session in Cloud Firestore.
+ * Uses `setDoc` without `{ merge: true }` so removed sets/exercises delete cleanly.
  */
 export async function saveSessionCloud(
   userId: string,
@@ -116,38 +175,40 @@ export async function saveSessionCloud(
   if (!db) return;
 
   const sessionDocRef = doc(db, "users", userId, "sessions", session.id);
-  await setDoc(sessionDocRef, session, { merge: true });
+  await setDoc(sessionDocRef, stripUndefined(session));
 
-  // Update custom exercises/cardio if new ones exist
+  // Update custom exercises/cardio only if new ones exist
   const prefsRef = doc(db, "users", userId, "meta", "preferences");
   const prefsSnap = await getDoc(prefsRef);
   const currentPrefs: PreferencesDoc = prefsSnap.exists()
     ? (prefsSnap.data() as PreferencesDoc)
-    : { customExercises: [...DEFAULT_EXERCISES], customCardioTypes: [...DEFAULT_CARDIO_TYPES] };
+    : {
+        customExercises: [...DEFAULT_EXERCISES],
+        customCardioTypes: [...DEFAULT_CARDIO_TYPES],
+        isometricExercises: [],
+      };
 
   let updated = false;
-  let nextEx = currentPrefs.customExercises ? [...currentPrefs.customExercises] : [...DEFAULT_EXERCISES];
-  let nextCar = currentPrefs.customCardioTypes ? [...currentPrefs.customCardioTypes] : [...DEFAULT_CARDIO_TYPES];
-  let nextIso = currentPrefs.isometricExercises ? [...currentPrefs.isometricExercises] : [];
+  let nextEx = currentPrefs.customExercises
+    ? [...currentPrefs.customExercises]
+    : [...DEFAULT_EXERCISES];
+  const nextCar = currentPrefs.customCardioTypes
+    ? [...currentPrefs.customCardioTypes]
+    : [...DEFAULT_CARDIO_TYPES];
+  let nextIso = currentPrefs.isometricExercises
+    ? [...currentPrefs.isometricExercises]
+    : [];
 
   if (session.strength?.exercises) {
-    for (const ex of session.strength.exercises) {
-      if (ex.name && !nextEx.includes(ex.name)) {
-        nextEx.push(ex.name);
-        updated = true;
-      }
-      if (ex.mode === "isometric") {
-        if (!nextIso.includes(ex.name)) {
-          nextIso.push(ex.name);
-          updated = true;
-        }
-      } else if (ex.mode === "reps") {
-        const filtered = nextIso.filter((n) => n.toLowerCase() !== ex.name.toLowerCase());
-        if (filtered.length !== nextIso.length) {
-          nextIso = filtered;
-          updated = true;
-        }
-      }
+    const synced = syncExercisePreferences(
+      nextEx,
+      nextIso,
+      session.strength.exercises
+    );
+    if (synced.changed) {
+      nextEx = synced.customExercises;
+      nextIso = synced.isometricExercises;
+      updated = true;
     }
   }
 
@@ -161,12 +222,12 @@ export async function saveSessionCloud(
   if (updated) {
     await setDoc(
       prefsRef,
-      {
-        customExercises: nextEx.sort(),
+      stripUndefined({
+        customExercises: nextEx,
         customCardioTypes: nextCar.sort(),
         isometricExercises: nextIso,
         version: 1,
-      },
+      }),
       { merge: true }
     );
   }
@@ -185,31 +246,205 @@ export async function deleteSessionCloud(
 }
 
 /**
- * Resets user cloud data (clears all cloud sessions).
+ * Saves or replaces a workout template in Cloud Firestore.
+ */
+export async function saveTemplateCloud(
+  userId: string,
+  template: WorkoutTemplate
+): Promise<void> {
+  if (!db) return;
+  const templateDocRef = doc(db, "users", userId, "templates", template.id);
+  await setDoc(templateDocRef, stripUndefined(template));
+}
+
+/**
+ * Deletes a workout template from Cloud Firestore.
+ */
+export async function deleteTemplateCloud(
+  userId: string,
+  templateId: string
+): Promise<void> {
+  if (!db) return;
+  const templateDocRef = doc(db, "users", userId, "templates", templateId);
+  await deleteDoc(templateDocRef);
+}
+
+/**
+ * Persists the user's Round profile & ring configuration in Cloud Firestore.
+ */
+export async function saveProfileCloud(
+  userId: string,
+  profile: UserProfile
+): Promise<void> {
+  if (!db) return;
+  const prefsRef = doc(db, "users", userId, "meta", "preferences");
+  await setDoc(
+    prefsRef,
+    stripUndefined({
+      profile: normalizeUserProfile(profile),
+      version: 1,
+    }),
+    { merge: true }
+  );
+}
+
+/**
+ * Bulk-imports sessions into Cloud Firestore, deduplicating by
+ * `cardio.stravaActivityId` when present, or by `id`.
+ */
+export async function importSessionsCloud(
+  userId: string,
+  sessions: TrainingSession[]
+): Promise<{ importedCount: number; skippedCount: number }> {
+  if (!db || sessions.length === 0) {
+    return { importedCount: 0, skippedCount: 0 };
+  }
+
+  const sessionsRef = collection(db, "users", userId, "sessions");
+  const existingSnap = await getDocs(sessionsRef);
+
+  const existingIds = new Set<string>();
+  const existingStravaIds = new Set<number>();
+
+  for (const snap of existingSnap.docs) {
+    existingIds.add(snap.id);
+    const data = snap.data() as TrainingSession;
+    if (data.cardio?.stravaActivityId !== undefined) {
+      existingStravaIds.add(data.cardio.stravaActivityId);
+    }
+  }
+
+  const toImport: TrainingSession[] = [];
+  let skippedCount = 0;
+
+  for (const session of sessions) {
+    const stravaId = session.cardio?.stravaActivityId;
+    if (stravaId !== undefined) {
+      if (existingStravaIds.has(stravaId)) {
+        skippedCount += 1;
+        continue;
+      }
+      existingStravaIds.add(stravaId);
+    }
+    if (existingIds.has(session.id)) {
+      skippedCount += 1;
+      continue;
+    }
+    existingIds.add(session.id);
+    toImport.push(session);
+  }
+
+  if (toImport.length === 0) {
+    return { importedCount: 0, skippedCount };
+  }
+
+  // Commit in chunks safely below Firestore's 500-op batch limit
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < toImport.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    const slice = toImport.slice(i, i + CHUNK_SIZE);
+    for (const session of slice) {
+      const docRef = doc(db, "users", userId, "sessions", session.id);
+      batch.set(docRef, stripUndefined(session));
+    }
+    await batch.commit();
+  }
+
+  // Update custom exercises / cardio types if any new ones were imported
+  const prefsRef = doc(db, "users", userId, "meta", "preferences");
+  const prefsSnap = await getDoc(prefsRef);
+  const currentPrefs: PreferencesDoc = prefsSnap.exists()
+    ? (prefsSnap.data() as PreferencesDoc)
+    : {
+        customExercises: [...DEFAULT_EXERCISES],
+        customCardioTypes: [...DEFAULT_CARDIO_TYPES],
+        isometricExercises: [],
+      };
+
+  let nextEx = currentPrefs.customExercises
+    ? [...currentPrefs.customExercises]
+    : [...DEFAULT_EXERCISES];
+  const nextCar = currentPrefs.customCardioTypes
+    ? [...currentPrefs.customCardioTypes]
+    : [...DEFAULT_CARDIO_TYPES];
+  let nextIso = currentPrefs.isometricExercises
+    ? [...currentPrefs.isometricExercises]
+    : [];
+  let updated = false;
+
+  for (const session of toImport) {
+    if (session.strength?.exercises) {
+      const synced = syncExercisePreferences(
+        nextEx,
+        nextIso,
+        session.strength.exercises
+      );
+      if (synced.changed) {
+        nextEx = synced.customExercises;
+        nextIso = synced.isometricExercises;
+        updated = true;
+      }
+    }
+    if (session.cardio?.cardioType && !nextCar.includes(session.cardio.cardioType)) {
+      nextCar.push(session.cardio.cardioType);
+      updated = true;
+    }
+  }
+
+  if (updated) {
+    await setDoc(
+      prefsRef,
+      stripUndefined({
+        customExercises: nextEx,
+        customCardioTypes: nextCar.sort(),
+        isometricExercises: nextIso,
+        version: 1,
+      }),
+      { merge: true }
+    );
+  }
+
+  return { importedCount: toImport.length, skippedCount };
+}
+
+/**
+ * Resets user cloud data (clears all cloud sessions and templates).
  */
 export async function resetUserCloudData(userId: string): Promise<void> {
   if (!db) return;
 
   const sessionsRef = collection(db, "users", userId, "sessions");
-  const existingDocs = await getDocs(sessionsRef);
+  const templatesRef = collection(db, "users", userId, "templates");
+  const [existingSessions, existingTemplates] = await Promise.all([
+    getDocs(sessionsRef),
+    getDocs(templatesRef),
+  ]);
 
   const batch = writeBatch(db);
-  for (const snap of existingDocs.docs) {
+  for (const snap of existingSessions.docs) {
+    batch.delete(snap.ref);
+  }
+  for (const snap of existingTemplates.docs) {
     batch.delete(snap.ref);
   }
 
   const seed = createSeedData();
   for (const s of seed.sessions) {
     const docRef = doc(db, "users", userId, "sessions", s.id);
-    batch.set(docRef, s);
+    batch.set(docRef, stripUndefined(s));
   }
 
   const prefsRef = doc(db, "users", userId, "meta", "preferences");
-  batch.set(prefsRef, {
-    customExercises: seed.customExercises,
-    customCardioTypes: seed.customCardioTypes,
-    version: 1,
-  });
+  batch.set(
+    prefsRef,
+    stripUndefined({
+      customExercises: seed.customExercises,
+      customCardioTypes: seed.customCardioTypes,
+      isometricExercises: seed.isometricExercises ?? [],
+      profile: seed.profile ?? normalizeUserProfile(DEFAULT_USER_PROFILE),
+      version: 1,
+    })
+  );
 
   await batch.commit();
 }
@@ -225,10 +460,41 @@ export async function migrateLocalDataToCloud(
   if (!db) return { migrated: false, sessionCount: 0 };
 
   const sessionsRef = collection(db, "users", userId, "sessions");
-  const existingSnap = await getDocs(sessionsRef);
+  const templatesRef = collection(db, "users", userId, "templates");
+  const [existingSnap, existingTemplatesSnap] = await Promise.all([
+    getDocs(sessionsRef),
+    getDocs(templatesRef),
+  ]);
 
-  // If cloud already has sessions, do not overwrite automatically
+  const templatesToUpload = localData.templates ?? [];
+
+  // If cloud already has sessions, do not overwrite sessions automatically
   if (!existingSnap.empty) {
+    if (existingTemplatesSnap.empty && templatesToUpload.length > 0) {
+      const tplBatch = writeBatch(db);
+      for (const template of templatesToUpload) {
+        const docRef = doc(db, "users", userId, "templates", template.id);
+        tplBatch.set(docRef, stripUndefined(template));
+      }
+      await tplBatch.commit();
+    }
+    if (localData.profile) {
+      const prefsRef = doc(db, "users", userId, "meta", "preferences");
+      const prefsSnap = await getDoc(prefsRef);
+      const existingProfile = prefsSnap.exists()
+        ? (prefsSnap.data() as PreferencesDoc).profile
+        : undefined;
+      if (!existingProfile) {
+        await setDoc(
+          prefsRef,
+          stripUndefined({
+            profile: normalizeUserProfile(localData.profile),
+            version: localData.version ?? 1,
+          }),
+          { merge: true }
+        );
+      }
+    }
     return { migrated: false, sessionCount: existingSnap.size };
   }
 
@@ -240,23 +506,31 @@ export async function migrateLocalDataToCloud(
 
   for (const session of sessionsToUpload) {
     const docRef = doc(db, "users", userId, "sessions", session.id);
-    batch.set(docRef, session);
+    batch.set(docRef, stripUndefined(session));
+  }
+
+  if (existingTemplatesSnap.empty && templatesToUpload.length > 0) {
+    for (const template of templatesToUpload) {
+      const docRef = doc(db, "users", userId, "templates", template.id);
+      batch.set(docRef, stripUndefined(template));
+    }
   }
 
   const prefsRef = doc(db, "users", userId, "meta", "preferences");
   batch.set(
     prefsRef,
-    {
+    stripUndefined({
       customExercises: localData.customExercises?.length
-        ? localData.customExercises
+        ? dedupeExerciseNames(localData.customExercises)
         : [...DEFAULT_EXERCISES],
       customCardioTypes: localData.customCardioTypes?.length
         ? localData.customCardioTypes
         : [...DEFAULT_CARDIO_TYPES],
-      isometricExercises: localData.isometricExercises || [],
+      isometricExercises: dedupeExerciseNames(localData.isometricExercises || []),
+      profile: normalizeUserProfile(localData.profile),
       version: localData.version ?? 1,
       migratedAt: new Date().toISOString(),
-    },
+    }),
     { merge: true }
   );
 
