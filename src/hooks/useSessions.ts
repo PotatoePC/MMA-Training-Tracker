@@ -193,13 +193,21 @@ export function useSessions() {
     const activeUid = user?.uid;
 
     if (user) {
+      // Hydrate immediately from localStorage so login/reload NEVER blocks on cloud latency
+      const localData = loadData();
       queueMicrotask(() => {
-        if (!cancelled) setSyncStatus("syncing");
+        if (cancelled) return;
+        setData((prev) => prev ?? localData);
+        setReady(true);
+        setSyncStatus("syncing");
       });
 
-      // Auto-migrate local data into Firestore if this is the user's first cloud sync
-      const localData = loadData();
-      migrateLocalDataToCloud(user.uid, localData)
+      const migrationWithTimeout = Promise.race([
+        migrateLocalDataToCloud(user.uid, localData),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+      ]);
+
+      migrationWithTimeout
         .catch((err) => console.error("Initial migration error:", err))
         .finally(() => {
           if (cancelled) return;
@@ -216,11 +224,12 @@ export function useSessions() {
             (err) => {
               if (cancelled) return;
               console.error("Cloud subscription error:", err);
-              // Fallback to local
-              setData(loadData());
+              // Keep working cleanly with local data
+              setData((prev) => prev ?? loadData());
               setReady(true);
               setSyncStatus("guest");
-            }
+            },
+            localData.profile
           );
         });
     } else {

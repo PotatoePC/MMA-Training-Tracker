@@ -60,7 +60,8 @@ function stripUndefined<T>(value: T): T {
 export function subscribeToUserData(
   userId: string,
   onData: (data: AppData) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  fallbackProfile?: UserProfile
 ): Unsubscribe {
   if (!db) {
     onData(createSeedData());
@@ -76,9 +77,16 @@ export function subscribeToUserData(
   let customExercises: string[] = [...DEFAULT_EXERCISES];
   let customCardioTypes: string[] = [...DEFAULT_CARDIO_TYPES];
   let isometricExercises: string[] = [];
-  let currentProfile: UserProfile = normalizeUserProfile(DEFAULT_USER_PROFILE);
+  let currentProfile: UserProfile = normalizeUserProfile(
+    fallbackProfile ?? DEFAULT_USER_PROFILE
+  );
 
   const updateCombined = () => {
+    const effectiveProfile: UserProfile =
+      currentSessions.length > 0 && !currentProfile.onboardingCompleted
+        ? { ...currentProfile, onboardingCompleted: true }
+        : currentProfile;
+
     onData({
       sessions: [...currentSessions].sort((a, b) => a.date.localeCompare(b.date)),
       templates: [...currentTemplates].sort((a, b) =>
@@ -87,7 +95,7 @@ export function subscribeToUserData(
       customExercises,
       customCardioTypes,
       isometricExercises,
-      profile: currentProfile,
+      profile: effectiveProfile,
       version: 1,
     });
   };
