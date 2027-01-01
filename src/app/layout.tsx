@@ -33,6 +33,12 @@ export const metadata: Metadata = {
   title: "Round — MMA & Athletic Training",
   description:
     "Apple Fitness-inspired training rings, auto-save workouts, smart progression targets, and running analytics.",
+  manifest: "/manifest.json",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "Round",
+  },
 };
 
 export const viewport: Viewport = {
