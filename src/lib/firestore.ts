@@ -545,3 +545,159 @@ export async function migrateLocalDataToCloud(
   await batch.commit();
   return { migrated: true, sessionCount: sessionsToUpload.length };
 }
+
+/**
+ * One-shot fetch of all user data from Firestore (used on login/app open).
+ * Does not attach continuous `onSnapshot` listeners.
+ */
+export async function fetchCloudDataOnce(
+  userId: string
+): Promise<AppData | null> {
+  if (!db) return null;
+
+  const sessionsRef = collection(db, "users", userId, "sessions");
+  const templatesRef = collection(db, "users", userId, "templates");
+  const prefsRef = doc(db, "users", userId, "meta", "preferences");
+
+  const [sessionsSnap, templatesSnap, prefsSnap] = await Promise.all([
+    getDocs(sessionsRef),
+    getDocs(templatesRef),
+    getDoc(prefsRef),
+  ]);
+
+  const hasAnyCloudData =
+    !sessionsSnap.empty || !templatesSnap.empty || prefsSnap.exists();
+  if (!hasAnyCloudData) {
+    return null;
+  }
+
+  const sessions: TrainingSession[] = sessionsSnap.docs
+    .map((docSnap) => {
+      const d = docSnap.data() as TrainingSession;
+      return { ...d, id: docSnap.id };
+    })
+    .filter((s) => !s.id.startsWith("seed-"))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const templates: WorkoutTemplate[] = templatesSnap.docs
+    .map((docSnap) => {
+      const d = docSnap.data() as WorkoutTemplate;
+      return { ...d, id: docSnap.id };
+    })
+    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+
+  const prefs = prefsSnap.exists()
+    ? (prefsSnap.data() as PreferencesDoc)
+    : undefined;
+
+  const profile = normalizeUserProfile(prefs?.profile ?? DEFAULT_USER_PROFILE);
+  const effectiveProfile: UserProfile =
+    sessions.length > 0 && !profile.onboardingCompleted
+      ? { ...profile, onboardingCompleted: true }
+      : profile;
+
+  return {
+    sessions,
+    templates,
+    customExercises: prefs?.customExercises?.length
+      ? dedupeExerciseNames(prefs.customExercises)
+      : [...DEFAULT_EXERCISES],
+    customCardioTypes: prefs?.customCardioTypes?.length
+      ? prefs.customCardioTypes
+      : [...DEFAULT_CARDIO_TYPES],
+    isometricExercises: dedupeExerciseNames(prefs?.isometricExercises ?? []),
+    profile: effectiveProfile,
+    version: prefs?.version ?? 1,
+  };
+}
+
+/**
+ * Pushes the full local snapshot (plus any queued deletions) to Firestore in
+ * chunked batches (<= 450 ops per batch).
+ */
+export async function pushLocalDataToCloud(
+  userId: string,
+  localData: AppData,
+  deletedSessionIds: string[] = [],
+  deletedTemplateIds: string[] = []
+): Promise<void> {
+  if (!db) return;
+
+  type BatchOp =
+    | {
+        kind: "set";
+        ref: ReturnType<typeof doc>;
+        payload: Record<string, unknown>;
+        merge?: boolean;
+      }
+    | { kind: "delete"; ref: ReturnType<typeof doc> };
+
+  const ops: BatchOp[] = [];
+
+  for (const id of deletedSessionIds) {
+    ops.push({
+      kind: "delete",
+      ref: doc(db, "users", userId, "sessions", id),
+    });
+  }
+
+  for (const id of deletedTemplateIds) {
+    ops.push({
+      kind: "delete",
+      ref: doc(db, "users", userId, "templates", id),
+    });
+  }
+
+  for (const session of localData.sessions) {
+    if (session.id.startsWith("seed-")) continue;
+    ops.push({
+      kind: "set",
+      ref: doc(db, "users", userId, "sessions", session.id),
+      payload: stripUndefined(session) as unknown as Record<string, unknown>,
+    });
+  }
+
+  for (const template of localData.templates ?? []) {
+    ops.push({
+      kind: "set",
+      ref: doc(db, "users", userId, "templates", template.id),
+      payload: stripUndefined(template) as unknown as Record<string, unknown>,
+    });
+  }
+
+  ops.push({
+    kind: "set",
+    ref: doc(db, "users", userId, "meta", "preferences"),
+    payload: stripUndefined({
+      customExercises: dedupeExerciseNames(
+        localData.customExercises?.length
+          ? localData.customExercises
+          : [...DEFAULT_EXERCISES]
+      ),
+      customCardioTypes: localData.customCardioTypes?.length
+        ? localData.customCardioTypes
+        : [...DEFAULT_CARDIO_TYPES],
+      isometricExercises: dedupeExerciseNames(localData.isometricExercises ?? []),
+      profile: normalizeUserProfile(localData.profile),
+      version: localData.version ?? 1,
+      syncedAt: new Date().toISOString(),
+    }),
+    merge: true,
+  });
+
+  const BATCH_LIMIT = 450;
+  for (let i = 0; i < ops.length; i += BATCH_LIMIT) {
+    const chunk = ops.slice(i, i + BATCH_LIMIT);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      if (op.kind === "delete") {
+        batch.delete(op.ref);
+      } else if (op.merge) {
+        batch.set(op.ref, op.payload, { merge: true });
+      } else {
+        batch.set(op.ref, op.payload);
+      }
+    }
+    await batch.commit();
+  }
+}

@@ -97,7 +97,7 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
               </span>
             </p>
             <p className="mt-2 text-xs text-[var(--ink-muted)]">
-              Your workouts and metrics sync automatically across your phone and laptop in real-time.
+              Workouts are stored locally on this device and back up to your account when you open, close, or sign out.
             </p>
 
             <div className="mt-6 flex gap-2">

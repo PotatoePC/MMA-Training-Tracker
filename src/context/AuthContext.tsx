@@ -17,6 +17,8 @@ import {
   type User,
 } from "firebase/auth";
 import { auth, isFirebaseConfigured } from "@/lib/firebase";
+import { clearSyncMeta, loadData, readSyncMeta } from "@/lib/storage";
+import { pushLocalDataToCloud } from "@/lib/firestore";
 
 interface AuthContextType {
   user: User | null;
@@ -81,6 +83,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOutUser = async () => {
     if (!auth) return;
+    const currentUid = auth.currentUser?.uid;
+    if (currentUid) {
+      const meta = readSyncMeta();
+      if (meta.dirty) {
+        try {
+          await Promise.race([
+            pushLocalDataToCloud(
+              currentUid,
+              loadData(),
+              meta.deletedSessionIds,
+              meta.deletedTemplateIds
+            ).then(() => clearSyncMeta()),
+            new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+          ]);
+        } catch (err) {
+          console.error("Pre-signout cloud backup error:", err);
+        }
+      }
+    }
     await firebaseSignOut(auth);
   };
 

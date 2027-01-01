@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Minus,
   Plus,
+  RefreshCw,
   RotateCcw,
   Route,
   Trash2,
@@ -32,6 +33,7 @@ export interface SettingsSheetProps {
   onClose: () => void;
   onSaveProfile: (profile: UserProfile) => void;
   onOpenAuth: () => void;
+  onSyncNow?: () => Promise<boolean>;
   onReplayOnboarding: () => void;
   onResetData: () => void;
 }
@@ -51,6 +53,7 @@ interface SheetContentProps {
   onClose: () => void;
   onSaveProfile: (profile: UserProfile) => void;
   onOpenAuth: () => void;
+  onSyncNow?: () => Promise<boolean>;
   onReplayOnboarding: () => void;
   onResetData: () => void;
 }
@@ -62,6 +65,7 @@ function SettingsSheetContent({
   onClose,
   onSaveProfile,
   onOpenAuth,
+  onSyncNow,
   onReplayOnboarding,
   onResetData,
 }: SheetContentProps) {
@@ -370,13 +374,30 @@ function SettingsSheetContent({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="shrink-0 rounded-full border border-[var(--line-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12px] font-semibold text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-            >
-              {userEmail ? "Manage" : "Sign In"}
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {userEmail && onSyncNow ? (
+                <button
+                  type="button"
+                  disabled={syncStatus === "syncing"}
+                  onClick={() => void onSyncNow()}
+                  aria-label="Sync local data with cloud now"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--wash-lime)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--lime-active)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${syncStatus === "syncing" ? "animate-spin" : ""}`}
+                    strokeWidth={2.4}
+                  />
+                  <span>Sync</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="shrink-0 rounded-full border border-[var(--line-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12px] font-semibold text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                {userEmail ? "Manage" : "Sign In"}
+              </button>
+            </div>
           </div>
 
           <div className="h-px bg-[var(--line-subtle)]" />
@@ -406,7 +427,7 @@ function SettingsSheetContent({
                       ? strava.athleteName ?? "Connected for run imports"
                       : strava.configured
                         ? "Ready to connect"
-                        : "Not configured — add Strava keys to enable."}
+                        : "Upload screenshots inside Outdoor Run"}
                 </p>
               </div>
             </div>
@@ -530,6 +551,7 @@ export function SettingsSheet(props: SettingsSheetProps) {
               onClose={props.onClose}
               onSaveProfile={props.onSaveProfile}
               onOpenAuth={props.onOpenAuth}
+              onSyncNow={props.onSyncNow}
               onReplayOnboarding={props.onReplayOnboarding}
               onResetData={props.onResetData}
             />

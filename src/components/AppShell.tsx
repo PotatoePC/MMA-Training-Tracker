@@ -157,6 +157,7 @@ export function AppShell() {
     profile,
     ready,
     syncStatus,
+    syncNow,
     upsertSession,
     deleteSession,
     saveTemplate,
@@ -284,6 +285,16 @@ export function AppShell() {
     },
     [updateProfile]
   );
+
+  const handleSyncNow = useCallback(async () => {
+    const ok = await syncNow();
+    if (ok) {
+      toast.success("Synced with cloud.");
+    } else {
+      toast.error("Could not reach cloud — data is safely saved locally.");
+    }
+    return ok;
+  }, [syncNow]);
 
   const handleResetData = useCallback(() => {
     void reset();
@@ -428,6 +439,7 @@ export function AppShell() {
             onClose={() => setSettingsOpen(false)}
             onSaveProfile={handleSaveProfile}
             onOpenAuth={() => setAuthModalOpen(true)}
+            onSyncNow={handleSyncNow}
             onReplayOnboarding={() => {
               setSettingsOpen(false);
               setShowOnboarding(true);
