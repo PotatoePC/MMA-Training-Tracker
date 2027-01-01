@@ -1,30 +1,22 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
-import { addWeeks, differenceInCalendarWeeks, format, startOfWeek } from "date-fns";
 import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  Legend,
-  BarChart,
-  Bar,
-} from "recharts";
+  addWeeks,
+  differenceInCalendarWeeks,
+  format,
+  startOfWeek,
+  subMonths,
+  subYears,
+} from "date-fns";
 import {
-  BarChart3,
-  Activity,
-  Timer,
-  Gauge,
+  ChevronDown,
   Dumbbell,
-  Heart,
   Footprints,
+  Heart,
+  Timer,
 } from "lucide-react";
 import type { CardioSessionData, RunKind, TrainingSession } from "@/lib/types";
-import { SESSION_COLORS } from "@/lib/types";
 import {
   bestEpley1RM,
   formatDurationSeconds,
@@ -34,17 +26,21 @@ import {
 } from "@/lib/formulas";
 import { formatShortDate } from "@/lib/calendar";
 import { dedupeExerciseNames, isSameExercise } from "@/lib/exercises";
+import {
+  HeroScrubberChart,
+  type ScrubberPoint,
+  type ScrubberStat,
+  type TimeRangeKey,
+} from "./HeroScrubberChart";
 
 interface AnalyticsProps {
   sessions: TrainingSession[];
 }
 
-type Tab =
-  | "strength-volume"
-  | "strength-1rm"
-  | "run-weekly"
-  | "cardio-pace"
-  | "cardio-time";
+type DomainTab = "strength" | "cardio";
+type StrengthMetric = "volume" | "maxWeight" | "oneRm";
+type IsometricMetric = "totalHold" | "bestHold" | "addedWeight";
+type CardioMetric = "weeklyKm" | "pace" | "duration";
 
 const RUN_KIND_FILTERS: { value: RunKind | "all"; label: string }[] = [
   { value: "all", label: "All" },
@@ -52,7 +48,7 @@ const RUN_KIND_FILTERS: { value: RunKind | "all"; label: string }[] = [
   { value: "tempo", label: "Tempo" },
   { value: "intervals", label: "Intervals" },
   { value: "long", label: "Long" },
-  { value: "race", label: "Race / TT" },
+  { value: "race", label: "Race" },
   { value: "recovery", label: "Recovery" },
 ];
 
@@ -81,19 +77,47 @@ function parseDateKey(dateKey: string): Date {
   return new Date(y, m - 1, d);
 }
 
-const GRID = "#1c2230";
-const TICK = "#7a8499";
-const TOOLTIP_STYLE = {
-  borderRadius: 14,
-  border: "1px solid rgba(215, 226, 245, 0.14)",
-  background: "#181d26",
-  boxShadow: "0 12px 28px rgba(5, 7, 11, 0.55)",
-  fontSize: 12,
-  color: "#f0f3f8",
-};
+function filterByTimeRange<T extends { dateKey: string }>(
+  items: T[],
+  range: TimeRangeKey
+): T[] {
+  if (range === "ALL" || items.length === 0) return items;
+  // Anchor range cutoff to the newer of today or latest logged entry so
+  // historical/future logs remain naturally browsable.
+  const latestDate = parseDateKey(items[items.length - 1].dateKey);
+  const now = new Date();
+  const anchor = latestDate > now ? latestDate : now;
+
+  const cutoff =
+    range === "1M"
+      ? subMonths(anchor, 1)
+      : range === "3M"
+      ? subMonths(anchor, 3)
+      : range === "6M"
+      ? subMonths(anchor, 6)
+      : subYears(anchor, 1);
+
+  return items.filter((item) => parseDateKey(item.dateKey) >= cutoff);
+}
+
+function formatAxisShortDate(dateKey: string): string {
+  return format(parseDateKey(dateKey), "MMM d");
+}
+
+function formatSignedNumber(diff: number, decimals = 0): string {
+  const abs = Math.abs(diff);
+  const formatted =
+    decimals > 0 ? abs.toFixed(decimals) : Math.round(abs).toLocaleString();
+  return diff >= 0 ? `+${formatted}` : `-${formatted}`;
+}
 
 export function Analytics({ sessions }: AnalyticsProps) {
-  const [tab, setTab] = useState<Tab>("strength-volume");
+  const [domain, setDomain] = useState<DomainTab>("strength");
+  const [strengthMetric, setStrengthMetric] = useState<StrengthMetric>("volume");
+  const [isoMetric, setIsoMetric] = useState<IsometricMetric>("totalHold");
+  const [cardioMetric, setCardioMetric] = useState<CardioMetric>("weeklyKm");
+  const [range, setRange] = useState<TimeRangeKey>("ALL");
+
   const [selectedExercise, setSelectedExercise] = useState<string>("");
   const [selectedCardioType, setSelectedCardioType] = useState<string>("");
   const [selectedRunType, setSelectedRunType] = useState<string>("__all__");
@@ -130,18 +154,6 @@ export function Analytics({ sessions }: AnalyticsProps) {
     return dedupeExerciseNames(raw);
   }, [strengthSessions]);
 
-  const dynamicExerciseNames = useMemo(() => {
-    const raw: string[] = [];
-    for (const s of strengthSessions) {
-      for (const ex of s.strength!.exercises) {
-        if (ex.mode !== "isometric") {
-          raw.push(ex.name);
-        }
-      }
-    }
-    return dedupeExerciseNames(raw);
-  }, [strengthSessions]);
-
   const cardioTypes = useMemo(() => {
     const types = new Set<string>();
     for (const s of cardioSessions) {
@@ -159,13 +171,14 @@ export function Analytics({ sessions }: AnalyticsProps) {
   }, [runSessions]);
 
   const activeExercise = useMemo(() => {
-    const pool = tab === "strength-1rm" ? dynamicExerciseNames : exerciseNames;
     if (selectedExercise) {
-      const match = pool.find((n) => isSameExercise(n, selectedExercise));
+      const match = exerciseNames.find((n) =>
+        isSameExercise(n, selectedExercise)
+      );
       if (match) return match;
     }
-    return pool[0] || "";
-  }, [tab, selectedExercise, dynamicExerciseNames, exerciseNames]);
+    return exerciseNames[0] || "";
+  }, [selectedExercise, exerciseNames]);
 
   const activeCardioType = selectedCardioType || cardioTypes[0] || "";
 
@@ -183,13 +196,69 @@ export function Analytics({ sessions }: AnalyticsProps) {
     [strengthSessions]
   );
 
-  const isActiveExerciseIsometric = useMemo(() => {
-    if (!activeExercise) return false;
-    return isExerciseIsometric(activeExercise);
-  }, [isExerciseIsometric, activeExercise]);
+  const isActiveIsometric = useMemo(
+    () => (activeExercise ? isExerciseIsometric(activeExercise) : false),
+    [activeExercise, isExerciseIsometric]
+  );
 
-  const isometricTimeData = useMemo(() => {
-    if (!activeExercise || !isActiveExerciseIsometric) return [];
+  // ---- STRENGTH SERIES ----
+  const strengthRecords = useMemo(() => {
+    if (!activeExercise || isActiveIsometric) return [];
+    return strengthSessions
+      .map((s) => {
+        const matching = s.strength!.exercises.filter(
+          (e) =>
+            isSameExercise(e.name, activeExercise) && e.mode !== "isometric"
+        );
+        if (!matching.length) return null;
+        const allSets = matching.flatMap((e) => e.sets);
+        const volume = totalVolume(allSets);
+        const maxWeight = Math.max(...allSets.map((set) => set.weightKg), 0);
+        const oneRm = Math.round(bestEpley1RM(allSets) * 10) / 10;
+        const topSet = allSets.reduce(
+          (best, cur) =>
+            cur.weightKg > best.weightKg ||
+            (cur.weightKg === best.weightKg &&
+              (cur.reps ?? 0) > (best.reps ?? 0))
+              ? cur
+              : best,
+          allSets[0]
+        );
+        const topSummary = topSet
+          ? `${allSets.length} ${allSets.length === 1 ? "set" : "sets"} · top ${topSet.weightKg} kg × ${topSet.reps ?? 0}`
+          : undefined;
+        return {
+          id: s.id,
+          dateKey: s.date,
+          dateLabel: formatShortDate(s.date),
+          shortLabel: formatAxisShortDate(s.date),
+          volume,
+          maxWeight,
+          oneRm,
+          detail: topSummary,
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a!.dateKey.localeCompare(b!.dateKey)) as {
+      id: string;
+      dateKey: string;
+      dateLabel: string;
+      shortLabel: string;
+      volume: number;
+      maxWeight: number;
+      oneRm: number;
+      detail?: string;
+    }[];
+  }, [strengthSessions, activeExercise, isActiveIsometric]);
+
+  const filteredStrength = useMemo(
+    () => filterByTimeRange(strengthRecords, range),
+    [strengthRecords, range]
+  );
+
+  // ---- ISOMETRIC SERIES ----
+  const isometricRecords = useMemo(() => {
+    if (!activeExercise || !isActiveIsometric) return [];
     return strengthSessions
       .map((s) => {
         const matching = s.strength!.exercises.filter((e) =>
@@ -207,125 +276,36 @@ export function Analytics({ sessions }: AnalyticsProps) {
         );
         const maxWeight = Math.max(...allSets.map((set) => set.weightKg), 0);
         return {
-          date: s.date,
-          label: formatShortDate(s.date),
+          id: s.id,
+          dateKey: s.date,
+          dateLabel: formatShortDate(s.date),
+          shortLabel: formatAxisShortDate(s.date),
           totalTime,
           bestHold,
           maxWeight,
+          detail: `${allSets.length} ${allSets.length === 1 ? "hold" : "holds"} · best ${formatDurationSeconds(bestHold)}${maxWeight > 0 ? ` · +${maxWeight} kg` : ""}`,
         };
       })
       .filter(Boolean)
-      .sort((a, b) => a!.date.localeCompare(b!.date)) as {
-      date: string;
-      label: string;
+      .sort((a, b) => a!.dateKey.localeCompare(b!.dateKey)) as {
+      id: string;
+      dateKey: string;
+      dateLabel: string;
+      shortLabel: string;
       totalTime: number;
       bestHold: number;
       maxWeight: number;
+      detail: string;
     }[];
-  }, [strengthSessions, activeExercise, isActiveExerciseIsometric]);
+  }, [strengthSessions, activeExercise, isActiveIsometric]);
 
-  const volumeData = useMemo(() => {
-    if (!activeExercise) return [];
-    return strengthSessions
-      .map((s) => {
-        const matching = s.strength!.exercises.filter((e) =>
-          isSameExercise(e.name, activeExercise)
-        );
-        if (!matching.length) return null;
-        const allSets = matching.flatMap((e) => e.sets);
-        const volume = totalVolume(allSets);
-        const maxWeight = Math.max(...allSets.map((set) => set.weightKg), 0);
-        return {
-          date: s.date,
-          label: formatShortDate(s.date),
-          volume,
-          maxWeight,
-        };
-      })
-      .filter(Boolean)
-      .sort((a, b) => a!.date.localeCompare(b!.date)) as {
-      date: string;
-      label: string;
-      volume: number;
-      maxWeight: number;
-    }[];
-  }, [strengthSessions, activeExercise]);
+  const filteredIsometric = useMemo(
+    () => filterByTimeRange(isometricRecords, range),
+    [isometricRecords, range]
+  );
 
-  const oneRmData = useMemo(() => {
-    if (!activeExercise || isActiveExerciseIsometric) return [];
-    return strengthSessions
-      .map((s) => {
-        const matching = s.strength!.exercises.filter(
-          (e) =>
-            isSameExercise(e.name, activeExercise) && e.mode !== "isometric"
-        );
-        if (!matching.length) return null;
-        const allSets = matching.flatMap((e) => e.sets);
-        return {
-          date: s.date,
-          label: formatShortDate(s.date),
-          oneRm: Math.round(bestEpley1RM(allSets) * 10) / 10,
-        };
-      })
-      .filter(Boolean)
-      .sort((a, b) => a!.date.localeCompare(b!.date)) as {
-      date: string;
-      label: string;
-      oneRm: number;
-    }[];
-  }, [strengthSessions, activeExercise, isActiveExerciseIsometric]);
-
-  // Running PR Summary Strip stats
-  const runningPrs = useMemo(() => {
-    if (runSessions.length === 0) {
-      return {
-        bestPace: 0,
-        bestPaceMeta: "",
-        longestKm: 0,
-        longestMeta: "",
-        totalKm: 0,
-        runCount: 0,
-      };
-    }
-
-    let bestPace = Infinity;
-    let bestPaceMeta = "";
-    let longestKm = 0;
-    let longestMeta = "";
-    let totalKm = 0;
-
-    for (const s of runSessions) {
-      const c = s.cardio!;
-      const dist = c.distanceKm!;
-      const mins = getCardioDurationMinutes(c);
-      totalKm += dist;
-
-      if (dist > longestKm) {
-        longestKm = dist;
-        longestMeta = formatShortDate(s.date);
-      }
-
-      if (mins > 0) {
-        const pace = paceMinPerKm(mins, dist);
-        if (pace > 0 && Number.isFinite(pace) && pace < bestPace) {
-          bestPace = pace;
-          bestPaceMeta = `${dist.toFixed(1)} km · ${formatShortDate(s.date)}`;
-        }
-      }
-    }
-
-    return {
-      bestPace: bestPace === Infinity ? 0 : bestPace,
-      bestPaceMeta,
-      longestKm,
-      longestMeta,
-      totalKm: Math.round(totalKm * 10) / 10,
-      runCount: runSessions.length,
-    };
-  }, [runSessions]);
-
-  // Weekly Distance (Monday-start ISO weeks)
-  const weeklyDistanceData = useMemo(() => {
+  // ---- RUNNING WEEKLY DISTANCE ----
+  const weeklyDistanceRecords = useMemo(() => {
     if (runSessions.length === 0) return [];
     const buckets = new Map<string, { distance: number; runs: number }>();
     let minWeekStart: Date | null = null;
@@ -348,8 +328,10 @@ export function Analytics({ sessions }: AnalyticsProps) {
     const weekSpan = differenceInCalendarWeeks(maxWeekStart, minWeekStart);
     if (weekSpan <= 24) {
       const out: {
-        weekKey: string;
-        label: string;
+        id: string;
+        dateKey: string;
+        dateLabel: string;
+        shortLabel: string;
         distance: number;
         runs: number;
       }[] = [];
@@ -358,8 +340,10 @@ export function Analytics({ sessions }: AnalyticsProps) {
         const key = format(wk, "yyyy-MM-dd");
         const bucket = buckets.get(key);
         out.push({
-          weekKey: key,
-          label: format(wk, "MMM d"),
+          id: key,
+          dateKey: key,
+          dateLabel: `Week of ${format(wk, "MMM d, yyyy")}`,
+          shortLabel: format(wk, "MMM d"),
           distance: Math.round((bucket?.distance ?? 0) * 10) / 10,
           runs: bucket?.runs ?? 0,
         });
@@ -370,38 +354,22 @@ export function Analytics({ sessions }: AnalyticsProps) {
     return Array.from(buckets.entries())
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([key, bucket]) => ({
-        weekKey: key,
-        label: format(parseDateKey(key), "MMM d"),
+        id: key,
+        dateKey: key,
+        dateLabel: `Week of ${format(parseDateKey(key), "MMM d, yyyy")}`,
+        shortLabel: format(parseDateKey(key), "MMM d"),
         distance: Math.round(bucket.distance * 10) / 10,
         runs: bucket.runs,
       }));
   }, [runSessions]);
 
-  const cardioTimeData = useMemo(() => {
-    if (!activeCardioType) return [];
-    return cardioSessions
-      .filter((s) => s.cardio!.cardioType === activeCardioType)
-      .map((s) => ({
-        date: s.date,
-        label: formatShortDate(s.date),
-        duration: Math.round(getCardioDurationMinutes(s.cardio!) * 10) / 10,
-      }))
-      .sort((a, b) => a.date.localeCompare(b.date));
-  }, [cardioSessions, activeCardioType]);
+  const filteredWeeklyDistance = useMemo(
+    () => filterByTimeRange(weeklyDistanceRecords, range),
+    [weeklyDistanceRecords, range]
+  );
 
-  const cardioTimeByType = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const s of cardioSessions) {
-      const t = s.cardio!.cardioType;
-      map.set(t, (map.get(t) ?? 0) + getCardioDurationMinutes(s.cardio!));
-    }
-    return Array.from(map.entries()).map(([name, total]) => ({
-      name,
-      total: Math.round(total * 10) / 10,
-    }));
-  }, [cardioSessions]);
-
-  const paceData = useMemo(() => {
+  // ---- RUNNING PACE ----
+  const paceRecords = useMemo(() => {
     return runSessions
       .filter((s) => {
         const c = s.cardio!;
@@ -416,693 +384,755 @@ export function Analytics({ sessions }: AnalyticsProps) {
       .map((s) => {
         const c = s.cardio!;
         const mins = getCardioDurationMinutes(c);
-        const pace = paceMinPerKm(mins, c.distanceKm!);
+        const pace = Math.round(paceMinPerKm(mins, c.distanceKm!) * 100) / 100;
+        const kindLabel = c.runKind ? RUN_KIND_LABELS[c.runKind] : undefined;
         return {
-          date: s.date,
-          label: formatShortDate(s.date),
-          pace: Math.round(pace * 100) / 100,
-          paceLabel: formatPace(pace),
+          id: s.id,
+          dateKey: s.date,
+          dateLabel: formatShortDate(s.date),
+          shortLabel: formatAxisShortDate(s.date),
+          pace,
           distanceKm: c.distanceKm!,
-          type: c.cardioType,
-          runKindLabel: c.runKind ? RUN_KIND_LABELS[c.runKind] : undefined,
+          detail: [
+            `${c.distanceKm!.toFixed(2)} km`,
+            kindLabel,
+            c.cardioType,
+          ]
+            .filter(Boolean)
+            .join(" · "),
         };
       })
-      .sort((a, b) => a.date.localeCompare(b.date));
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
   }, [runSessions, selectedRunType, selectedRunKind]);
 
-  const tabs: { id: Tab; label: string; icon: React.ReactNode }[] = [
-    {
-      id: "strength-volume",
-      label: "Volume & Intensity",
-      icon: <Dumbbell className="h-3.5 w-3.5" />,
-    },
-    {
-      id: "strength-1rm",
-      label: "Calculated 1RM",
-      icon: <BarChart3 className="h-3.5 w-3.5" />,
-    },
-    {
-      id: "run-weekly",
-      label: "Weekly Distance",
-      icon: <Footprints className="h-3.5 w-3.5" />,
-    },
-    {
-      id: "cardio-pace",
-      label: "Pace (min/km)",
-      icon: <Gauge className="h-3.5 w-3.5" />,
-    },
-    {
-      id: "cardio-time",
-      label: "Total Time",
-      icon: <Timer className="h-3.5 w-3.5" />,
-    },
-  ];
+  const filteredPace = useMemo(
+    () => filterByTimeRange(paceRecords, range),
+    [paceRecords, range]
+  );
 
-  const isStrengthTab = tab.startsWith("strength");
-  const isRunningTab = tab === "run-weekly" || tab === "cardio-pace";
+  // ---- CARDIO DURATION ----
+  const cardioTimeRecords = useMemo(() => {
+    if (!activeCardioType) return [];
+    return cardioSessions
+      .filter((s) => s.cardio!.cardioType === activeCardioType)
+      .map((s) => {
+        const duration =
+          Math.round(getCardioDurationMinutes(s.cardio!) * 10) / 10;
+        const dist = s.cardio!.distanceKm;
+        return {
+          id: s.id,
+          dateKey: s.date,
+          dateLabel: formatShortDate(s.date),
+          shortLabel: formatAxisShortDate(s.date),
+          duration,
+          detail:
+            dist && dist > 0
+              ? `${activeCardioType} · ${dist.toFixed(2)} km`
+              : activeCardioType,
+        };
+      })
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+  }, [cardioSessions, activeCardioType]);
+
+  const filteredCardioTime = useMemo(
+    () => filterByTimeRange(cardioTimeRecords, range),
+    [cardioTimeRecords, range]
+  );
+
+  const cardioTimeByType = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of cardioSessions) {
+      const t = s.cardio!.cardioType;
+      map.set(t, (map.get(t) ?? 0) + getCardioDurationMinutes(s.cardio!));
+    }
+    return Array.from(map.entries())
+      .map(([name, total]) => ({
+        name,
+        total: Math.round(total * 10) / 10,
+      }))
+      .sort((a, b) => b.total - a.total);
+  }, [cardioSessions]);
+
+  // ---- RUNNING ALL-TIME SUMMARY STATS ----
+  const runningSummary = useMemo(() => {
+    let bestPace = Infinity;
+    let longestKm = 0;
+    let totalKm = 0;
+    for (const s of runSessions) {
+      const c = s.cardio!;
+      const dist = c.distanceKm!;
+      const mins = getCardioDurationMinutes(c);
+      totalKm += dist;
+      if (dist > longestKm) longestKm = dist;
+      if (mins > 0) {
+        const p = paceMinPerKm(mins, dist);
+        if (p > 0 && Number.isFinite(p) && p < bestPace) bestPace = p;
+      }
+    }
+    return {
+      bestPace: bestPace === Infinity ? 0 : bestPace,
+      longestKm,
+      totalKm: Math.round(totalKm * 10) / 10,
+    };
+  }, [runSessions]);
+
+  // ---- ACTIVE CHART CONFIG ----
+  const activeChart = useMemo(() => {
+    // 1. Strength — Isometric
+    if (domain === "strength" && isActiveIsometric) {
+      const color = isoMetric === "addedWeight" ? "#1eeaef" : "#ffd426";
+      const pts: ScrubberPoint[] = filteredIsometric.map((r) => {
+        const val =
+          isoMetric === "totalHold"
+            ? r.totalTime
+            : isoMetric === "bestHold"
+            ? r.bestHold
+            : r.maxWeight;
+        return {
+          id: r.id,
+          dateKey: r.dateKey,
+          dateLabel: r.dateLabel,
+          shortLabel: r.shortLabel,
+          value: val,
+          displayValue:
+            isoMetric === "addedWeight"
+              ? `${val}`
+              : formatDurationSeconds(val),
+          detail: r.detail,
+        };
+      });
+
+      const bestHoldAll = isometricRecords.length
+        ? Math.max(...isometricRecords.map((r) => r.bestHold))
+        : 0;
+      const maxWtAll = isometricRecords.length
+        ? Math.max(...isometricRecords.map((r) => r.maxWeight))
+        : 0;
+
+      const stats: [ScrubberStat, ScrubberStat, ScrubberStat] = [
+        {
+          label: "Best Hold",
+          value: bestHoldAll > 0 ? formatDurationSeconds(bestHoldAll) : "—",
+          accent: "#ffd426",
+        },
+        {
+          label: "Peak Added Wt",
+          value: maxWtAll > 0 ? `+${maxWtAll} kg` : "Bodyweight",
+          accent: "#1eeaef",
+        },
+        {
+          label: "Sessions",
+          value: String(filteredIsometric.length),
+        },
+      ];
+
+      return {
+        points: pts,
+        unit: isoMetric === "addedWeight" ? "kg" : "",
+        accentColor: color,
+        invertY: false,
+        formatAverage: (avg: number) =>
+          isoMetric === "addedWeight"
+            ? `${avg.toFixed(1)} kg`
+            : formatDurationSeconds(Math.round(avg)),
+        formatDelta: (active: ScrubberPoint, base: ScrubberPoint) => {
+          const diff = active.value - base.value;
+          if (Math.abs(diff) < 0.01) {
+            return { text: "Baseline session", direction: "flat" as const, isPositive: true };
+          }
+          const pct =
+            base.value > 0 ? Math.round((diff / base.value) * 100) : null;
+          const label =
+            isoMetric === "addedWeight"
+              ? `${formatSignedNumber(diff, 1)} kg`
+              : `${diff >= 0 ? "+" : "-"}${formatDurationSeconds(Math.round(Math.abs(diff)))}`;
+          return {
+            text: pct !== null ? `${label} (${pct >= 0 ? "+" : ""}${pct}%)` : label,
+            direction: diff > 0 ? ("up" as const) : ("down" as const),
+            isPositive: diff >= 0,
+          };
+        },
+        stats,
+        emptyMessage: "No isometric hold data in this time range yet.",
+      };
+    }
+
+    // 2. Strength — Dynamic (Volume / Max Weight / Est. 1RM)
+    if (domain === "strength") {
+      const color =
+        strengthMetric === "volume"
+          ? "#a8f014"
+          : strengthMetric === "maxWeight"
+          ? "#1eeaef"
+          : "#fa114f";
+
+      const pts: ScrubberPoint[] = filteredStrength.map((r) => {
+        const val =
+          strengthMetric === "volume"
+            ? r.volume
+            : strengthMetric === "maxWeight"
+            ? r.maxWeight
+            : r.oneRm;
+        return {
+          id: r.id,
+          dateKey: r.dateKey,
+          dateLabel: r.dateLabel,
+          shortLabel: r.shortLabel,
+          value: val,
+          displayValue:
+            strengthMetric === "volume"
+              ? Math.round(val).toLocaleString()
+              : Number.isInteger(val)
+              ? String(val)
+              : val.toFixed(1),
+          detail: r.detail,
+        };
+      });
+
+      const bestVol = strengthRecords.length
+        ? Math.max(...strengthRecords.map((r) => r.volume))
+        : 0;
+      const bestWt = strengthRecords.length
+        ? Math.max(...strengthRecords.map((r) => r.maxWeight))
+        : 0;
+      const best1rm = strengthRecords.length
+        ? Math.max(...strengthRecords.map((r) => r.oneRm))
+        : 0;
+
+      const stats: [ScrubberStat, ScrubberStat, ScrubberStat] =
+        strengthMetric === "oneRm"
+          ? [
+              {
+                label: "Peak 1RM",
+                value: best1rm > 0 ? `${best1rm} kg` : "—",
+                accent: "#fa114f",
+              },
+              {
+                label: "Max Weight",
+                value: bestWt > 0 ? `${bestWt} kg` : "—",
+                accent: "#1eeaef",
+              },
+              {
+                label: "Sessions",
+                value: String(filteredStrength.length),
+              },
+            ]
+          : [
+              {
+                label: "Best Volume",
+                value: bestVol > 0 ? `${Math.round(bestVol).toLocaleString()} kg` : "—",
+                accent: "#a8f014",
+              },
+              {
+                label: "Max Weight",
+                value: bestWt > 0 ? `${bestWt} kg` : "—",
+                accent: "#1eeaef",
+              },
+              {
+                label: "Sessions",
+                value: String(filteredStrength.length),
+              },
+            ];
+
+      return {
+        points: pts,
+        unit: "kg",
+        accentColor: color,
+        invertY: false,
+        formatAverage: (avg: number) =>
+          strengthMetric === "volume"
+            ? `${Math.round(avg).toLocaleString()} kg`
+            : `${avg.toFixed(1)} kg`,
+        formatDelta: (active: ScrubberPoint, base: ScrubberPoint) => {
+          const diff = active.value - base.value;
+          if (Math.abs(diff) < 0.05) {
+            return { text: "Baseline session", direction: "flat" as const, isPositive: true };
+          }
+          const pct =
+            base.value > 0 ? Math.round((diff / base.value) * 100) : null;
+          const decimals = strengthMetric === "volume" ? 0 : 1;
+          const label = `${formatSignedNumber(diff, decimals)} kg`;
+          return {
+            text: pct !== null ? `${label} (${pct >= 0 ? "+" : ""}${pct}%)` : label,
+            direction: diff > 0 ? ("up" as const) : ("down" as const),
+            isPositive: diff >= 0,
+          };
+        },
+        stats,
+        emptyMessage:
+          exerciseNames.length === 0
+            ? "Log a strength session to start tracking progression."
+            : "No sessions for this exercise in the selected range.",
+      };
+    }
+
+    // 3. Running — Weekly Distance
+    if (cardioMetric === "weeklyKm") {
+      const pts: ScrubberPoint[] = filteredWeeklyDistance.map((w) => ({
+        id: w.id,
+        dateKey: w.dateKey,
+        dateLabel: w.dateLabel,
+        shortLabel: w.shortLabel,
+        value: w.distance,
+        displayValue: w.distance.toFixed(1),
+        detail: `${w.runs} ${w.runs === 1 ? "run" : "runs"} logged`,
+      }));
+
+      const stats: [ScrubberStat, ScrubberStat, ScrubberStat] = [
+        {
+          label: "Best Pace",
+          value:
+            runningSummary.bestPace > 0
+              ? `${formatPace(runningSummary.bestPace)} /km`
+              : "—",
+          accent: "#1eeaef",
+        },
+        {
+          label: "Longest Run",
+          value:
+            runningSummary.longestKm > 0
+              ? `${runningSummary.longestKm.toFixed(2)} km`
+              : "—",
+        },
+        {
+          label: "Total Distance",
+          value: `${runningSummary.totalKm.toFixed(1)} km`,
+          accent: "#a8f014",
+        },
+      ];
+
+      return {
+        points: pts,
+        unit: "km",
+        accentColor: "#1eeaef",
+        invertY: false,
+        formatAverage: (avg: number) => `${avg.toFixed(1)} km/wk`,
+        formatDelta: (active: ScrubberPoint, base: ScrubberPoint) => {
+          const diff = active.value - base.value;
+          if (Math.abs(diff) < 0.05) {
+            return { text: "Baseline week", direction: "flat" as const, isPositive: true };
+          }
+          return {
+            text: `${formatSignedNumber(diff, 1)} km vs start`,
+            direction: diff > 0 ? ("up" as const) : ("down" as const),
+            isPositive: diff >= 0,
+          };
+        },
+        stats,
+        emptyMessage: "Enable Run Mode and log distance (km) to track weekly mileage.",
+      };
+    }
+
+    // 4. Running — Pace (min/km, inverted Y so faster curves UP)
+    if (cardioMetric === "pace") {
+      const pts: ScrubberPoint[] = filteredPace.map((p) => ({
+        id: p.id,
+        dateKey: p.dateKey,
+        dateLabel: p.dateLabel,
+        shortLabel: p.shortLabel,
+        value: p.pace,
+        displayValue: formatPace(p.pace),
+        detail: p.detail,
+      }));
+
+      const stats: [ScrubberStat, ScrubberStat, ScrubberStat] = [
+        {
+          label: "Best Pace",
+          value:
+            runningSummary.bestPace > 0
+              ? `${formatPace(runningSummary.bestPace)} /km`
+              : "—",
+          accent: "#1eeaef",
+        },
+        {
+          label: "Longest Run",
+          value:
+            runningSummary.longestKm > 0
+              ? `${runningSummary.longestKm.toFixed(2)} km`
+              : "—",
+        },
+        {
+          label: "Runs Shown",
+          value: String(filteredPace.length),
+        },
+      ];
+
+      return {
+        points: pts,
+        unit: "/km",
+        accentColor: "#1eeaef",
+        invertY: true,
+        formatAverage: (avg: number) => `${formatPace(avg)} /km`,
+        formatDelta: (active: ScrubberPoint, base: ScrubberPoint) => {
+          const diffMin = active.value - base.value;
+          const diffSec = Math.round(Math.abs(diffMin) * 60);
+          if (diffSec < 1) {
+            return { text: "Baseline pace", direction: "flat" as const, isPositive: true };
+          }
+          const faster = diffMin < 0;
+          return {
+            text: `${faster ? "-" : "+"}${formatDurationSeconds(diffSec)} /km ${faster ? "faster" : "slower"}`,
+            direction: faster ? ("up" as const) : ("down" as const),
+            isPositive: faster,
+          };
+        },
+        stats,
+        emptyMessage:
+          selectedRunKind !== "all" || selectedRunType !== "__all__"
+            ? "No runs match the selected filters."
+            : "Log runs with distance (km) to chart pace progression.",
+      };
+    }
+
+    // 5. Cardio — Duration
+    const pts: ScrubberPoint[] = filteredCardioTime.map((c) => ({
+      id: c.id,
+      dateKey: c.dateKey,
+      dateLabel: c.dateLabel,
+      shortLabel: c.shortLabel,
+      value: c.duration,
+      displayValue: Number.isInteger(c.duration)
+        ? String(c.duration)
+        : c.duration.toFixed(1),
+      detail: c.detail,
+    }));
+
+    const totalMins = filteredCardioTime.reduce((sum, c) => sum + c.duration, 0);
+    const avgMins =
+      filteredCardioTime.length > 0 ? totalMins / filteredCardioTime.length : 0;
+
+    const stats: [ScrubberStat, ScrubberStat, ScrubberStat] = [
+      {
+        label: "Total Time",
+        value: totalMins > 0 ? `${Math.round(totalMins)} min` : "—",
+        accent: "#a8f014",
+      },
+      {
+        label: "Avg Session",
+        value: avgMins > 0 ? `${avgMins.toFixed(0)} min` : "—",
+        accent: "#1eeaef",
+      },
+      {
+        label: "Sessions",
+        value: String(filteredCardioTime.length),
+      },
+    ];
+
+    return {
+      points: pts,
+      unit: "min",
+      accentColor: "#a8f014",
+      invertY: false,
+      formatAverage: (avg: number) => `${avg.toFixed(0)} min`,
+      formatDelta: (active: ScrubberPoint, base: ScrubberPoint) => {
+        const diff = active.value - base.value;
+        if (Math.abs(diff) < 0.2) {
+          return { text: "Baseline session", direction: "flat" as const, isPositive: true };
+        }
+        return {
+          text: `${formatSignedNumber(diff, 0)} min vs start`,
+          direction: diff > 0 ? ("up" as const) : ("down" as const),
+          isPositive: diff >= 0,
+        };
+      },
+      stats,
+      emptyMessage: "No cardio sessions logged in this range yet.",
+    };
+  }, [
+    domain,
+    isActiveIsometric,
+    isoMetric,
+    strengthMetric,
+    cardioMetric,
+    filteredIsometric,
+    isometricRecords,
+    filteredStrength,
+    strengthRecords,
+    exerciseNames.length,
+    filteredWeeklyDistance,
+    filteredPace,
+    filteredCardioTime,
+    runningSummary,
+    selectedRunKind,
+    selectedRunType,
+  ]);
+
+  const maxCardioTypeTotal = cardioTimeByType[0]?.total ?? 1;
 
   return (
     <div className="squircle-card overflow-hidden">
-      <div className="flex items-center gap-2.5 border-b border-[var(--line-subtle)] px-5 py-4">
-        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--lime-active)] ring-1 ring-[var(--line-subtle)]">
-          <Activity className="h-4 w-4" />
-        </span>
-        <h2 className="font-display text-[18px] font-bold tracking-[-0.02em] text-[var(--ink-primary)]">
-          Progress Analytics
-        </h2>
-      </div>
-
-      <div className="no-scrollbar flex gap-1.5 overflow-x-auto border-b border-[var(--line-subtle)] px-4 py-3 sm:flex-wrap">
-        {tabs.map((t) => (
+      {/* Top Domain Switcher */}
+      <div className="flex items-center justify-between gap-3 border-b border-[var(--line-subtle)] px-5 py-4">
+        <div className="grid w-full grid-cols-2 gap-1 rounded-full bg-[#0a0d13] p-1">
           <button
-            key={t.id}
             type="button"
-            onClick={() => setTab(t.id)}
+            onClick={() => setDomain("strength")}
             className={[
-              "flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition active:scale-95",
-              tab === t.id
-                ? t.id.startsWith("strength")
-                  ? "bg-[var(--lime-active)] text-[var(--ink-on-neon)]"
-                  : "bg-[#1ab8ff] text-[#06131c]"
-                : "bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]",
+              "flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold transition active:scale-[0.98]",
+              domain === "strength"
+                ? "bg-[var(--bg-elevated)] text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]",
             ].join(" ")}
           >
-            {t.icon}
-            {t.label}
+            <Dumbbell className="h-3.5 w-3.5 text-[#a8f014]" />
+            Strength
           </button>
-        ))}
+          <button
+            type="button"
+            onClick={() => setDomain("cardio")}
+            className={[
+              "flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold transition active:scale-[0.98]",
+              domain === "cardio"
+                ? "bg-[var(--bg-elevated)] text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]",
+            ].join(" ")}
+          >
+            <Footprints className="h-3.5 w-3.5 text-[#1eeaef]" />
+            Running &amp; Cardio
+          </button>
+        </div>
       </div>
 
-      <div className="p-5">
-        {isStrengthTab && exerciseNames.length > 0 && (
-          <div className="mb-4">
-            <label className="mb-1.5 block font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-              Exercise
-            </label>
-            <select
-              value={activeExercise}
-              onChange={(e) => setSelectedExercise(e.target.value)}
-              className="w-full max-w-xs rounded-xl border border-[var(--line-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none transition focus:border-[var(--lime-active)]/60"
-            >
-              {(tab === "strength-1rm"
-                ? dynamicExerciseNames
-                : exerciseNames
-              ).map((n) => {
-                const isIso = isExerciseIsometric(n);
-                return (
-                  <option key={n} value={n}>
-                    {n} {isIso && tab !== "strength-1rm" ? "⏱️ (Isometric)" : ""}
-                  </option>
-                );
-              })}
-            </select>
-            {tab === "strength-1rm" && dynamicExerciseNames.length === 0 && (
-              <p className="mt-1 text-xs text-[var(--ink-muted)]">
-                Isometric exercises are excluded from 1RM analysis.
-              </p>
-            )}
-          </div>
-        )}
-
-        {/* Running PR Summary Strip (borderless 3-column hairline grid) */}
-        {isRunningTab && (
-          <div className="mb-5 grid grid-cols-3 divide-x divide-[var(--line-subtle)] border-y border-[var(--line-subtle)] py-3.5">
-            <div className="px-2 text-center sm:px-4">
-              <p className="font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-                Best Pace
-              </p>
-              <p className="font-display mt-0.5 text-lg font-bold tabular-nums tracking-[-0.02em] text-[#1ab8ff] sm:text-xl">
-                {runningPrs.bestPace > 0 ? formatPace(runningPrs.bestPace) : "—"}
-                {runningPrs.bestPace > 0 && (
-                  <span className="ml-0.5 text-[10px] font-bold uppercase tracking-[0.04em] text-[#1ab8ff]/80">
-                    /km
-                  </span>
-                )}
-              </p>
-              <p className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
-                {runningPrs.bestPaceMeta || "No runs yet"}
-              </p>
-            </div>
-            <div className="px-2 text-center sm:px-4">
-              <p className="font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-                Longest Run
-              </p>
-              <p className="font-display mt-0.5 text-lg font-bold tabular-nums tracking-[-0.02em] text-[var(--ink-primary)] sm:text-xl">
-                {runningPrs.longestKm > 0
-                  ? runningPrs.longestKm.toFixed(2)
-                  : "—"}
-                {runningPrs.longestKm > 0 && (
-                  <span className="ml-0.5 text-[10px] font-bold uppercase tracking-[0.04em] text-[#1ab8ff]">
-                    km
-                  </span>
-                )}
-              </p>
-              <p className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
-                {runningPrs.longestMeta || "Log distance (km)"}
-              </p>
-            </div>
-            <div className="px-2 text-center sm:px-4">
-              <p className="font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-                Total Distance
-              </p>
-              <p className="font-display mt-0.5 text-lg font-bold tabular-nums tracking-[-0.02em] text-[var(--ink-primary)] sm:text-xl">
-                {runningPrs.totalKm > 0 ? runningPrs.totalKm.toFixed(1) : "0.0"}
-                <span className="ml-0.5 text-[10px] font-bold uppercase tracking-[0.04em] text-[#1ab8ff]">
-                  km
-                </span>
-              </p>
-              <p className="truncate font-mono text-[10px] tabular-nums text-[var(--ink-muted)]">
-                {runningPrs.runCount}{" "}
-                {runningPrs.runCount === 1 ? "run" : "runs"}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {tab === "strength-volume" && isActiveExerciseIsometric && (
-          <div>
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div>
-                <p className="text-sm text-[var(--ink-secondary)]">
-                  Hold duration progression for{" "}
-                  <strong className="font-semibold text-[#ffd426]">
-                    {activeExercise || "—"}
-                  </strong>
-                </p>
-                <p className="text-[11px] text-[var(--ink-muted)]">
-                  Tracking total hold duration and best single hold
-                </p>
-              </div>
-              <span className="flex shrink-0 items-center gap-1 rounded-full bg-[#ffd426]/15 px-2.5 py-0.5 text-xs font-semibold text-[#ffd426] ring-1 ring-[#ffd426]/30">
-                <Timer className="h-3 w-3" /> Isometric
-              </span>
-            </div>
-
-            {isometricTimeData.length === 0 ? (
-              <EmptyChart message="No isometric hold data for this exercise yet." />
-            ) : (
-              <div className="h-72 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={isometricTimeData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11, fill: TICK }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      yAxisId="time"
-                      tick={{ fontSize: 11, fill: TICK }}
-                      axisLine={false}
-                      tickLine={false}
-                      tickFormatter={(sec) => formatDurationSeconds(sec)}
-                    />
-                    {isometricTimeData.some((d) => d.maxWeight > 0) && (
-                      <YAxis
-                        yAxisId="weight"
-                        orientation="right"
-                        tick={{ fontSize: 11, fill: TICK }}
-                        axisLine={false}
-                        tickLine={false}
-                        unit=" kg"
-                      />
-                    )}
-                    <Tooltip
-                      contentStyle={TOOLTIP_STYLE}
-                      formatter={(value, name) => [
-                        name === "maxWeight"
-                          ? `${value} kg`
-                          : formatDurationSeconds(Number(value)),
-                        name === "totalTime"
-                          ? "Total Hold Time"
-                          : name === "bestHold"
-                          ? "Best Set Hold"
-                          : "Added Weight",
-                      ]}
-                    />
-                    <Legend wrapperStyle={{ color: TICK }} />
-                    <Line
-                      yAxisId="time"
-                      type="monotone"
-                      dataKey="totalTime"
-                      name="Total Hold Time"
-                      stroke="#ffd426"
-                      strokeWidth={2.5}
-                      dot={{ r: 4, fill: "#ffd426" }}
-                      activeDot={{ r: 6 }}
-                    />
-                    <Line
-                      yAxisId="time"
-                      type="monotone"
-                      dataKey="bestHold"
-                      name="Best Set Hold"
-                      stroke="#ffe370"
-                      strokeWidth={2}
-                      strokeDasharray="4 4"
-                      dot={{ r: 3, fill: "#ffe370" }}
-                    />
-                    {isometricTimeData.some((d) => d.maxWeight > 0) && (
-                      <Line
-                        yAxisId="weight"
-                        type="monotone"
-                        dataKey="maxWeight"
-                        name="Added Weight"
-                        stroke="#1ab8ff"
-                        strokeWidth={1.5}
-                        dot={{ r: 3, fill: "#1ab8ff" }}
-                      />
-                    )}
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </div>
-        )}
-
-        {tab === "strength-volume" && !isActiveExerciseIsometric && (
-          <div>
-            <p className="mb-3 text-sm text-[var(--ink-muted)]">
-              Weight (kg) and total volume over time for{" "}
-              <strong className="text-[var(--ink-primary)]">{activeExercise || "—"}</strong>
-            </p>
-            {volumeData.length === 0 ? (
-              <EmptyChart message="No strength data (kg) for this exercise yet." />
-            ) : (
-              <div className="h-72 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={volumeData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11, fill: TICK }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      yAxisId="left"
-                      tick={{ fontSize: 11, fill: TICK }}
-                      axisLine={false}
-                      tickLine={false}
-                      label={{
-                        value: "Volume (kg)",
-                        angle: -90,
-                        position: "insideLeft",
-                        style: { fontSize: 11, fill: TICK },
-                      }}
-                    />
-                    <YAxis
-                      yAxisId="right"
-                      orientation="right"
-                      tick={{ fontSize: 11, fill: TICK }}
-                      axisLine={false}
-                      tickLine={false}
-                      label={{
-                        value: "Max weight (kg)",
-                        angle: 90,
-                        position: "insideRight",
-                        style: { fontSize: 11, fill: TICK },
-                      }}
-                    />
-                    <Tooltip
-                      contentStyle={TOOLTIP_STYLE}
-                      formatter={(value, name) => [
-                        `${value} kg`,
-                        name === "volume" ? "Total Volume" : "Max Weight",
-                      ]}
-                    />
-                    <Legend wrapperStyle={{ color: TICK }} />
-                    <Line
-                      yAxisId="left"
-                      type="monotone"
-                      dataKey="volume"
-                      name="Total Volume"
-                      stroke={SESSION_COLORS.strength.hex}
-                      strokeWidth={2.5}
-                      dot={{ r: 4, fill: SESSION_COLORS.strength.hex }}
-                      activeDot={{ r: 6 }}
-                    />
-                    <Line
-                      yAxisId="right"
-                      type="monotone"
-                      dataKey="maxWeight"
-                      name="Max Weight"
-                      stroke="#1ab8ff"
-                      strokeWidth={2}
-                      strokeDasharray="4 4"
-                      dot={{ r: 3, fill: "#1ab8ff" }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </div>
-        )}
-
-        {tab === "strength-1rm" && (
-          <div>
-            <p className="mb-1 text-sm text-[var(--ink-muted)]">
-              Estimated 1-Rep Max (Epley) for{" "}
-              <strong className="text-[var(--ink-primary)]">{activeExercise || "—"}</strong>
-            </p>
-            <p className="mb-3 text-[11px] text-[var(--ink-muted)]">
-              Formula: 1RM = weight × (1 + reps / 30) · results in kg ·
-              isometric exercises excluded
-            </p>
-            {oneRmData.length === 0 ? (
-              <EmptyChart
-                message={
-                  dynamicExerciseNames.length === 0
-                    ? "No repetition-based exercises found. 1RM is calculated in kg for weight & reps, while isometric exercises track hold duration."
-                    : "No 1RM data (kg) for this exercise yet."
-                }
-              />
-            ) : (
-              <div className="h-72 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={oneRmData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11, fill: TICK }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={{ fontSize: 11, fill: TICK }}
-                      axisLine={false}
-                      tickLine={false}
-                      unit=" kg"
-                      domain={["auto", "auto"]}
-                    />
-                    <Tooltip
-                      contentStyle={TOOLTIP_STYLE}
-                      formatter={(value) => [`${value} kg`, "Est. 1RM"]}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="oneRm"
-                      name="Est. 1RM (kg)"
-                      stroke={SESSION_COLORS.strength.hex}
-                      strokeWidth={2.5}
-                      dot={{ r: 5, fill: SESSION_COLORS.strength.hex }}
-                      activeDot={{ r: 7 }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </div>
-        )}
-
-        {tab === "run-weekly" && (
-          <div>
-            <p className="mb-1 text-sm text-[var(--ink-muted)]">
-              Weekly distance (km/week)
-            </p>
-            <p className="mb-3 text-[11px] text-[var(--ink-muted)]">
-              Monday–Sunday ISO weeks · includes Run Mode sessions with
-              distance (km)
-            </p>
-            {weeklyDistanceData.length === 0 ? (
-              <EmptyChart message="No run distance data yet. Enable Run Mode and log distance (km)." />
-            ) : (
-              <div className="h-72 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={weeklyDistanceData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11, fill: TICK }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={{ fontSize: 11, fill: TICK }}
-                      axisLine={false}
-                      tickLine={false}
-                      unit=" km"
-                    />
-                    <Tooltip
-                      contentStyle={TOOLTIP_STYLE}
-                      formatter={(value, _name, item) => {
-                        const runs = (item?.payload as { runs?: number })?.runs;
-                        const suffix =
-                          typeof runs === "number"
-                            ? ` (${runs} ${runs === 1 ? "run" : "runs"})`
-                            : "";
-                        return [`${Number(value).toFixed(1)} km${suffix}`, "Distance"];
-                      }}
-                    />
-                    <Bar
-                      dataKey="distance"
-                      name="Distance (km)"
-                      fill={SESSION_COLORS.cardio.hex}
-                      radius={[8, 8, 0, 0]}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </div>
-        )}
-
-        {tab === "cardio-pace" && (
-          <div>
-            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <p className="text-sm text-[var(--ink-muted)]">
-                  Pace (min/km) over time
-                  {selectedRunType !== "__all__" ? (
-                    <>
-                      {" "}
-                      for{" "}
-                      <strong className="text-[var(--ink-primary)]">
-                        {selectedRunType}
-                      </strong>
-                    </>
-                  ) : null}
-                </p>
-                <p className="text-[11px] text-[var(--ink-muted)]">
-                  Lower is faster · metric only (km, min/km)
-                </p>
-              </div>
-              {runCardioTypes.length > 0 && (
-                <select
-                  value={selectedRunType}
-                  onChange={(e) => setSelectedRunType(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--line-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs text-[var(--ink-primary)] outline-none transition focus:border-[#1ab8ff]/60 sm:w-48"
-                >
-                  <option value="__all__">All Run Types</option>
-                  {runCardioTypes.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
+      <div className="space-y-4 p-5">
+        {/* Exercise Selector (Strength) */}
+        {domain === "strength" && exerciseNames.length > 0 && (
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="relative flex-1">
+              <select
+                aria-label="Select exercise"
+                value={activeExercise}
+                onChange={(e) => setSelectedExercise(e.target.value)}
+                className="w-full appearance-none rounded-2xl bg-[var(--bg-elevated)] py-2.5 pl-3.5 pr-9 text-sm font-semibold text-[var(--ink-primary)] outline-none transition hover:bg-[var(--bg-hover)] focus:ring-1 focus:ring-[var(--lime-active)]/60"
+              >
+                {exerciseNames.map((n) => {
+                  const isIso = isExerciseIsometric(n);
+                  return (
+                    <option key={n} value={n}>
+                      {n}
+                      {isIso ? " (Isometric)" : ""}
                     </option>
-                  ))}
-                </select>
-              )}
+                  );
+                })}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
             </div>
 
-            {/* Run Kind Filter Pills */}
-            <div className="no-scrollbar mb-4 flex gap-1.5 overflow-x-auto sm:flex-wrap">
-              {RUN_KIND_FILTERS.map((f) => {
-                const active = selectedRunKind === f.value;
+            {isActiveIsometric ? (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ffd426]/15 px-2.5 py-1 text-xs font-semibold text-[#ffd426]">
+                <Timer className="h-3.5 w-3.5" />
+                Isometric
+              </span>
+            ) : null}
+          </div>
+        )}
+
+        {/* #05 Segmented Metric Toggle Pill */}
+        {domain === "strength" && !isActiveIsometric && (
+          <div className="grid grid-cols-3 gap-1 rounded-2xl bg-[#0a0d13] p-1">
+            {(
+              [
+                { id: "volume", label: "Volume", color: "#a8f014", darkInk: true },
+                { id: "maxWeight", label: "Max Wt", color: "#1eeaef", darkInk: true },
+                { id: "oneRm", label: "Est. 1RM", color: "#fa114f", darkInk: false },
+              ] as const
+            ).map((opt) => {
+              const active = strengthMetric === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setStrengthMetric(opt.id)}
+                  className="rounded-xl py-1.5 text-xs font-semibold transition active:scale-[0.98]"
+                  style={
+                    active
+                      ? {
+                          backgroundColor: opt.color,
+                          color: opt.darkInk ? "#06080c" : "#f3f6fb",
+                        }
+                      : { color: "var(--ink-muted)" }
+                  }
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {domain === "strength" && isActiveIsometric && (
+          <div className="grid grid-cols-3 gap-1 rounded-2xl bg-[#0a0d13] p-1">
+            {(
+              [
+                { id: "totalHold", label: "Total Hold", color: "#ffd426" },
+                { id: "bestHold", label: "Best Hold", color: "#ffd426" },
+                { id: "addedWeight", label: "Added Wt", color: "#1eeaef" },
+              ] as const
+            ).map((opt) => {
+              const active = isoMetric === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setIsoMetric(opt.id)}
+                  className="rounded-xl py-1.5 text-xs font-semibold transition active:scale-[0.98]"
+                  style={
+                    active
+                      ? { backgroundColor: opt.color, color: "#06080c" }
+                      : { color: "var(--ink-muted)" }
+                  }
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {domain === "cardio" && (
+          <>
+            <div className="grid grid-cols-3 gap-1 rounded-2xl bg-[#0a0d13] p-1">
+              {(
+                [
+                  { id: "weeklyKm", label: "Weekly km", color: "#1eeaef" },
+                  { id: "pace", label: "Pace", color: "#1eeaef" },
+                  { id: "duration", label: "Duration", color: "#a8f014" },
+                ] as const
+              ).map((opt) => {
+                const active = cardioMetric === opt.id;
                 return (
                   <button
-                    key={f.value}
+                    key={opt.id}
                     type="button"
-                    onClick={() => setSelectedRunKind(f.value)}
-                    className={[
-                      "shrink-0 rounded-full border px-3 py-1 text-[11px] font-semibold transition active:scale-95",
+                    onClick={() => setCardioMetric(opt.id)}
+                    className="rounded-xl py-1.5 text-xs font-semibold transition active:scale-[0.98]"
+                    style={
                       active
-                        ? "border-[#1ab8ff] bg-[#1ab8ff] text-[#06131c]"
-                        : "border-[var(--line-strong)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]",
-                    ].join(" ")}
+                        ? { backgroundColor: opt.color, color: "#06080c" }
+                        : { color: "var(--ink-muted)" }
+                    }
                   >
-                    {f.label}
+                    {opt.label}
                   </button>
                 );
               })}
             </div>
 
-            {paceData.length === 0 ? (
-              <EmptyChart
-                message={
-                  selectedRunKind !== "all" || selectedRunType !== "__all__"
-                    ? "No runs match the selected filters (km, min/km)."
-                    : "No run-mode pace data yet. Enable Run Mode and log distance (km)."
-                }
-              />
-            ) : (
-              <div className="h-72 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={paceData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11, fill: TICK }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={{ fontSize: 11, fill: TICK }}
-                      axisLine={false}
-                      tickLine={false}
-                      domain={["auto", "auto"]}
-                      tickFormatter={(v) => formatPace(v)}
-                      reversed
-                    />
-                    <Tooltip
-                      contentStyle={TOOLTIP_STYLE}
-                      formatter={(value, _name, item) => {
-                        const payload = item?.payload as {
-                          distanceKm?: number;
-                          type?: string;
-                          runKindLabel?: string;
-                        };
-                        const extras = [
-                          payload?.distanceKm
-                            ? `${payload.distanceKm.toFixed(2)} km`
-                            : null,
-                          payload?.runKindLabel ?? null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ");
-                        return [
-                          `${formatPace(Number(value))} min/km${
-                            extras ? ` (${extras})` : ""
-                          }`,
-                          payload?.type ?? "Pace",
-                        ];
-                      }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="pace"
-                      name="Pace (min/km)"
-                      stroke={SESSION_COLORS.cardio.hex}
-                      strokeWidth={2.5}
-                      dot={{ r: 5, fill: SESSION_COLORS.cardio.hex }}
-                      activeDot={{ r: 7 }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
+            {cardioMetric === "pace" && (
+              <div className="space-y-2.5">
+                {runCardioTypes.length > 1 && (
+                  <div className="relative">
+                    <select
+                      aria-label="Filter run type"
+                      value={selectedRunType}
+                      onChange={(e) => setSelectedRunType(e.target.value)}
+                      className="w-full appearance-none rounded-2xl bg-[var(--bg-elevated)] py-2 pl-3.5 pr-9 text-xs font-semibold text-[var(--ink-primary)] outline-none"
+                    >
+                      <option value="__all__">All Run Types</option>
+                      {runCardioTypes.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+                  </div>
+                )}
+
+                <div className="no-scrollbar flex gap-1.5 overflow-x-auto sm:flex-wrap">
+                  {RUN_KIND_FILTERS.map((f) => {
+                    const active = selectedRunKind === f.value;
+                    return (
+                      <button
+                        key={f.value}
+                        type="button"
+                        onClick={() => setSelectedRunKind(f.value)}
+                        className={[
+                          "shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition active:scale-95",
+                          active
+                            ? "bg-[#1eeaef] text-[#06080c]"
+                            : "bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                        ].join(" ")}
+                      >
+                        {f.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
-          </div>
-        )}
 
-        {tab === "cardio-time" && (
-          <div className="space-y-6">
-            <div>
-              <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-sm text-[var(--ink-muted)]">
-                  Duration progression for{" "}
-                  <strong className="text-[var(--ink-primary)]">
-                    {activeCardioType || "—"}
-                  </strong>
-                </p>
-                {cardioTypes.length > 0 && (
-                  <select
-                    value={activeCardioType}
-                    onChange={(e) => setSelectedCardioType(e.target.value)}
-                    className="w-full rounded-xl border border-[var(--line-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs text-[var(--ink-primary)] outline-none transition focus:border-[#1ab8ff]/60 sm:w-48"
-                  >
-                    {cardioTypes.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                )}
+            {cardioMetric === "duration" && cardioTypes.length > 0 && (
+              <div className="relative">
+                <select
+                  aria-label="Select cardio type"
+                  value={activeCardioType}
+                  onChange={(e) => setSelectedCardioType(e.target.value)}
+                  className="w-full appearance-none rounded-2xl bg-[var(--bg-elevated)] py-2.5 pl-3.5 pr-9 text-sm font-semibold text-[var(--ink-primary)] outline-none"
+                >
+                  {cardioTypes.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
               </div>
-              {cardioTimeData.length === 0 ? (
-                <EmptyChart message="No cardio sessions for this type yet." />
-              ) : (
-                <div className="h-56 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={cardioTimeData}>
-                      <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fontSize: 11, fill: TICK }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tick={{ fontSize: 11, fill: TICK }}
-                        axisLine={false}
-                        tickLine={false}
-                        unit=" min"
-                      />
-                      <Tooltip
-                        contentStyle={TOOLTIP_STYLE}
-                        formatter={(value) => [`${value} min`, "Duration"]}
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="duration"
-                        name="Duration (min)"
-                        stroke={SESSION_COLORS.cardio.hex}
-                        strokeWidth={2.5}
-                        dot={{ r: 4, fill: SESSION_COLORS.cardio.hex }}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <p className="mb-3 flex items-center gap-1.5 text-sm text-[var(--ink-muted)]">
-                <Heart className="h-3.5 w-3.5 text-[#1ab8ff]" />
-                Total time by cardio type (all sessions)
-              </p>
-              {cardioTimeByType.length === 0 ? (
-                <EmptyChart message="No cardio data yet." />
-              ) : (
-                <div className="h-48 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={cardioTimeByType}>
-                      <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
-                      <XAxis
-                        dataKey="name"
-                        tick={{ fontSize: 11, fill: TICK }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tick={{ fontSize: 11, fill: TICK }}
-                        axisLine={false}
-                        tickLine={false}
-                        unit=" min"
-                      />
-                      <Tooltip
-                        contentStyle={TOOLTIP_STYLE}
-                        formatter={(value) => [`${value} min`, "Total time"]}
-                      />
-                      <Bar
-                        dataKey="total"
-                        name="Total minutes"
-                        fill={SESSION_COLORS.cardio.hex}
-                        radius={[8, 8, 0, 0]}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-          </div>
+            )}
+          </>
         )}
-      </div>
-    </div>
-  );
-}
 
-function EmptyChart({ message }: { message: string }) {
-  return (
-    <div className="flex h-48 items-center justify-center rounded-[20px] border border-dashed border-[var(--line-strong)] bg-[var(--bg-canvas)]/55">
-      <p className="px-4 text-center text-sm text-[var(--ink-muted)]">{message}</p>
+        {/* Main #05 Full-Bleed Hero Scrubber Chart */}
+        <HeroScrubberChart
+          points={activeChart.points}
+          unit={activeChart.unit}
+          accentColor={activeChart.accentColor}
+          invertY={activeChart.invertY}
+          formatAverage={activeChart.formatAverage}
+          formatDelta={activeChart.formatDelta}
+          range={range}
+          onRangeChange={setRange}
+          stats={activeChart.stats}
+          emptyMessage={activeChart.emptyMessage}
+        />
+
+        {/* Borderless Cardio Breakdown by Type (when on Duration) */}
+        {domain === "cardio" &&
+          cardioMetric === "duration" &&
+          cardioTimeByType.length > 0 && (
+            <div className="border-t border-[var(--line-subtle)] pt-4">
+              <p className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                <Heart className="h-3.5 w-3.5 text-[#1eeaef]" />
+                All-time duration by activity
+              </p>
+              <div className="space-y-2.5">
+                {cardioTimeByType.map((row) => {
+                  const pct = Math.max(
+                    8,
+                    Math.round((row.total / maxCardioTypeTotal) * 100)
+                  );
+                  return (
+                    <div key={row.name} className="space-y-1">
+                      <div className="flex items-baseline justify-between text-xs">
+                        <span className="font-medium text-[var(--ink-primary)]">
+                          {row.name}
+                        </span>
+                        <span className="font-semibold tabular-nums text-[var(--ink-secondary)]">
+                          {Math.round(row.total)} min
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+                        <div
+                          className="h-full rounded-full bg-[#1eeaef]"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+      </div>
     </div>
   );
 }
